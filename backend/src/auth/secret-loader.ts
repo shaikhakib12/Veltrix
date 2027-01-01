@@ -91,11 +91,15 @@ export class SecretLoader {
     let smRotatedKeys: string[] = [];
     const smServiceCreds: Partial<Record<ApprovedVerifierIdentity, string[]>> = {};
 
-    // 2. If in AWS environment or explicit secret ID provided, attempt Secrets Manager fetch
+    const isSupabaseMode = process.env.STORAGE_MODE === 'supabase';
+
+    // 2. If in AWS environment or explicit secret ID provided, attempt Secrets Manager fetch.
+    //    In Supabase mode (e.g. Render/Fly/Railway), secrets come from the host secret store env vars.
     const shouldFetchSecretsManager =
-      process.env.STORAGE_MODE === 'aws' ||
-      Boolean(process.env.VELTRIX_EVIDENCE_SIGNING_KEY_SECRET_ARN) ||
-      this.isProduction;
+      !isSupabaseMode &&
+      (process.env.STORAGE_MODE === 'aws' ||
+        Boolean(process.env.VELTRIX_EVIDENCE_SIGNING_KEY_SECRET_ARN) ||
+        this.isProduction);
 
     if (shouldFetchSecretsManager) {
       try {
@@ -159,9 +163,9 @@ export class SecretLoader {
     let finalRotatedKeys: string[] = [];
     const finalServiceCreds: Partial<Record<ApprovedVerifierIdentity, string[]>> = {};
 
-    if (this.isProduction) {
+    if (this.isProduction && !isSupabaseMode) {
       /**
-       * Production Policy: Secrets Manager Authoritative Only
+       * AWS Production Policy: Secrets Manager Authoritative Only
        * - Direct environment variables are prohibited from acting as silent fallbacks in production.
        * - If Secrets Manager secrets cannot be fetched or do not contain valid credentials, the system fails closed.
        * - Signing key must be at least 32 bytes (256 bits).
@@ -190,6 +194,38 @@ export class SecretLoader {
       if (Object.keys(finalServiceCreds).length === 0) {
         throw new Error(
           `FATAL_KEY_CONFIG_ERROR: No approved verifier service credentials found in Secrets Manager secret '${this.serviceCredentialsSecretId}' for production.`
+        );
+      }
+    } else if (this.isProduction && isSupabaseMode) {
+      /**
+       * Supabase / Non-AWS Production Policy: Host Secret Store Env Vars (Fail-Closed)
+       * - Uses platform-managed encrypted environment variables (e.g., Render / Fly / Railway)
+       *   instead of calling AWS Secrets Manager.
+       * - Still enforces >= 32-byte signing key and at least one approved verifier credential.
+       */
+      finalSigningKey = envSigningKey?.trim();
+      finalRotatedKeys = envRotatedKeys.filter(
+        (k) => k !== finalSigningKey && Buffer.from(k).length >= MIN_KEY_BYTE_LENGTH
+      );
+      for (const verifier of APPROVED_INTERNAL_VERIFIERS) {
+        if (envServiceCreds[verifier] && envServiceCreds[verifier]!.length > 0) {
+          finalServiceCreds[verifier] = envServiceCreds[verifier];
+        }
+      }
+
+      if (!finalSigningKey) {
+        throw new Error(
+          'FATAL_KEY_CONFIG_ERROR: VELTRIX_EVIDENCE_SIGNING_KEY must be set with at least 32 bytes in STORAGE_MODE=supabase production.'
+        );
+      }
+      if (Buffer.from(finalSigningKey).length < MIN_KEY_BYTE_LENGTH) {
+        throw new Error(
+          `FATAL_KEY_CONFIG_ERROR: Resolved signing key has insufficient entropy (< ${MIN_KEY_BYTE_LENGTH} bytes).`
+        );
+      }
+      if (Object.keys(finalServiceCreds).length === 0) {
+        throw new Error(
+          'FATAL_KEY_CONFIG_ERROR: At least one approved verifier service credential (e.g., VELTRIX_AUTH_CORE_SCANNER) must be set in STORAGE_MODE=supabase production.'
         );
       }
     } else {
