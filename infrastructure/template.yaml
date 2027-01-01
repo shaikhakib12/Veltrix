@@ -497,7 +497,8 @@ Resources:
         Status: Enabled
       ObjectLockEnabled: true
       ObjectLockConfiguration:
-        ObjectLockRule:
+        ObjectLockEnabled: Enabled
+        Rule:
           DefaultRetention:
             Mode: GOVERNANCE
             Days: 30
