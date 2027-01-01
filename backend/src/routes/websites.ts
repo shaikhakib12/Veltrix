@@ -17,10 +17,16 @@ import {
   type DnsResolverInterface,
   type HttpFetcherInterface,
 } from '../services/domain-verification.js';
+import {
+  GithubVerificationPrRequestSchema,
+  GithubVerificationPrService,
+  GithubPrError,
+} from '../services/github-verification-pr.js';
 
 export function createWebsitesRouter(options?: {
   dnsResolver?: DnsResolverInterface;
   httpFetcher?: HttpFetcherInterface;
+  githubFetcher?: typeof globalThis.fetch;
 }) {
   const router = Router();
   const storage = getStorage();
@@ -28,6 +34,9 @@ export function createWebsitesRouter(options?: {
     storage,
     options?.dnsResolver,
     options?.httpFetcher
+  );
+  const githubPrService = new GithubVerificationPrService(
+    options?.githubFetcher ? { fetcher: options.githubFetcher } : undefined
   );
 
   // All endpoints require authentication and tenant isolation
@@ -724,6 +733,101 @@ export function createWebsitesRouter(options?: {
       },
     });
   });
+
+  // 13. Open Owner-Authorized GitHub Verification PR (POST /api/v1/websites/:siteId/github-verification-pr)
+  router.post(
+    '/:siteId/github-verification-pr',
+    requireRole('SUPER_ADMIN', 'ORG_ADMIN'),
+    async (req: Request, res: Response) => {
+      const orgId = req.tenantOrgId!;
+      const siteId = req.params.siteId as string;
+
+      const parsed = GithubVerificationPrRequestSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({
+          success: false,
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: parsed.error.errors[0]?.message || 'Invalid GitHub PR parameters.',
+            details: parsed.error.errors,
+          },
+        });
+      }
+
+      const site = await storage.getWebsiteById(orgId, siteId);
+      if (!site) {
+        return res.status(404).json({
+          success: false,
+          error: {
+            code: 'WEBSITE_NOT_FOUND',
+            message: `Website '${siteId}' not found in organization '${orgId}'.`,
+          },
+        });
+      }
+
+      try {
+        const result = await githubPrService.createVerificationPr({
+          siteId: site.siteId,
+          domain: site.primaryDomain,
+          verificationToken: site.verificationToken,
+          repository: parsed.data.repository,
+          baseBranch: parsed.data.baseBranch,
+          filePath: parsed.data.filePath,
+          githubToken: parsed.data.githubToken,
+        });
+
+        // Audit metadata only — NEVER log githubToken
+        await storage.appendAuditLog({
+          logId: `audit-site-ghpr-${Date.now()}-${randomBytes(4).toString('hex')}`,
+          orgId,
+          timestamp: new Date().toISOString(),
+          action: 'WEBSITE_UPDATED',
+          actor: {
+            userId: req.user?.userId || 'unknown-user',
+            role: req.user?.role || 'ORG_ADMIN',
+            ipAddress: req.ip,
+          },
+          details: {
+            siteId: site.siteId,
+            primaryDomain: site.primaryDomain,
+            operation: 'GITHUB_VERIFICATION_PR',
+            repository: result.repository,
+            baseBranch: result.baseBranch,
+            branch: result.branch,
+            filePath: result.filePath,
+            prNumber: result.prNumber ?? null,
+            prUrl: result.prUrl ?? null,
+            alreadyPresent: result.alreadyPresent,
+          },
+        });
+
+        return res.status(result.created ? 201 : 200).json({
+          success: true,
+          data: result,
+        });
+      } catch (err: unknown) {
+        if (err instanceof GithubPrError) {
+          return res.status(err.statusCode).json({
+            success: false,
+            error: {
+              code: err.code,
+              message: err.message,
+            },
+          });
+        }
+        return res.status(502).json({
+          success: false,
+          error: {
+            code: 'GITHUB_PR_FAILED',
+            message:
+              process.env.NODE_ENV === 'production'
+                ? 'Unable to open GitHub verification pull request.'
+                : (err as Error)?.message || 'Unable to open GitHub verification pull request.',
+          },
+        });
+      }
+    }
+  );
 
   return router;
 }

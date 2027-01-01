@@ -216,6 +216,34 @@ export async function verifyDomainOwnership(
   }>(`/websites/${siteId}/verify`, { method: 'POST', body: { method } });
 }
 
+export async function createGithubVerificationPr(
+  siteId: string,
+  payload: {
+    repository: string;
+    baseBranch: string;
+    filePath: string;
+    githubToken: string;
+  }
+) {
+  return apiRequest<{
+    success: boolean;
+    data: {
+      created: boolean;
+      alreadyPresent: boolean;
+      repository: string;
+      baseBranch: string;
+      branch: string;
+      filePath: string;
+      prUrl?: string;
+      prNumber?: number;
+      message: string;
+    };
+  }>(`/websites/${siteId}/github-verification-pr`, {
+    method: 'POST',
+    body: payload,
+  });
+}
+
 export async function revokeDomainVerification(siteId: string, reason?: string) {
   return apiRequest<{ success: boolean; site: WebsiteAsset; message?: string }>(
     `/websites/${siteId}/revoke`,
