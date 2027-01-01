@@ -301,4 +301,135 @@ describe('Veltrix Node.js SDK & Express Middleware (TASK-604)', () => {
       expect(recordedEvents.length).toBe(1);
     });
   });
+
+  describe('5. Graceful Shutdown & Concurrent Flush Guarantees', () => {
+    it('awaits in-flight flush delivery before close() resolves', async () => {
+      let releaseRequest!: () => void;
+      let markStarted!: () => void;
+      const started = new Promise<void>((resolve) => {
+        markStarted = resolve;
+      });
+
+      const deliveredIds: string[] = [];
+      const mockFetcher = async (_url: string, init?: RequestInit): Promise<Response> => {
+        markStarted();
+        await new Promise<void>((resolve) => {
+          releaseRequest = resolve;
+        });
+        const body = JSON.parse(init?.body as string);
+        for (const ev of body.events) {
+          deliveredIds.push(ev.eventId);
+        }
+        return new Response(JSON.stringify({ success: true }), { status: 202 });
+      };
+
+      const client = new VeltrixClient({
+        apiKey: 'vltx_live_shutdown_test',
+        orgId: 'org-shutdown',
+        endpoint: 'https://telemetry.mock.veltrix.io',
+        bufferFlushIntervalMs: 0,
+        fetcher: mockFetcher,
+      });
+
+      client.recordEvent({
+        eventId: 'evt-shutdown-1',
+        eventType: 'web.request.normal',
+        severity: 'LOW',
+        category: 'NETWORK',
+        sourceIp: '198.51.100.5',
+      });
+
+      const flushPromise = client.flush();
+      await started;
+
+      let closeResolved = false;
+      const closePromise = client.close().then(() => {
+        closeResolved = true;
+      });
+
+      // Give microtasks a chance to run — close() MUST still be waiting
+      await Promise.resolve();
+      await new Promise((r) => setTimeout(r, 20));
+      expect(closeResolved).toBe(false);
+      expect(deliveredIds).toEqual([]);
+
+      releaseRequest();
+      await Promise.all([flushPromise, closePromise]);
+
+      expect(closeResolved).toBe(true);
+      expect(deliveredIds).toEqual(['evt-shutdown-1']);
+      expect(client.getHealth().eventsSent).toBe(1);
+    });
+
+    it('drains events queued while an earlier flush is active during concurrent flush/close calls', async () => {
+      const deliveredBatches: string[][] = [];
+      let batchNumber = 0;
+      let releaseFirstBatch!: () => void;
+      let markFirstStarted!: () => void;
+      const firstStarted = new Promise<void>((resolve) => {
+        markFirstStarted = resolve;
+      });
+
+      const mockFetcher = async (_url: string, init?: RequestInit): Promise<Response> => {
+        batchNumber++;
+        const currentBatch = batchNumber;
+        if (currentBatch === 1) {
+          markFirstStarted();
+          await new Promise<void>((resolve) => {
+            releaseFirstBatch = resolve;
+          });
+        }
+        const body = JSON.parse(init?.body as string);
+        deliveredBatches.push(body.events.map((e: any) => e.eventId));
+        return new Response(JSON.stringify({ success: true }), { status: 202 });
+      };
+
+      const client = new VeltrixClient({
+        apiKey: 'vltx_live_concurrent_test',
+        orgId: 'org-shutdown',
+        endpoint: 'https://telemetry.mock.veltrix.io',
+        bufferFlushIntervalMs: 0,
+        fetcher: mockFetcher,
+      });
+
+      client.recordEvent({
+        eventId: 'evt-batch-1',
+        eventType: 'web.request.normal',
+        severity: 'LOW',
+        category: 'NETWORK',
+        sourceIp: '198.51.100.1',
+      });
+
+      const flush1 = client.flush();
+      await firstStarted;
+
+      // Queue second event while first batch is still in flight
+      client.recordEvent({
+        eventId: 'evt-batch-2',
+        eventType: 'web.request.normal',
+        severity: 'LOW',
+        category: 'NETWORK',
+        sourceIp: '198.51.100.2',
+      });
+
+      const flush2 = client.flush();
+      const closePromise = client.close();
+
+      // Any event recorded after close() must be ignored
+      client.recordEvent({
+        eventId: 'evt-after-close',
+        eventType: 'web.request.normal',
+        severity: 'LOW',
+        category: 'NETWORK',
+        sourceIp: '198.51.100.3',
+      });
+
+      releaseFirstBatch();
+      await Promise.all([flush1, flush2, closePromise]);
+
+      expect(deliveredBatches).toEqual([['evt-batch-1'], ['evt-batch-2']]);
+      expect(client.getHealth().eventsSent).toBe(2);
+      expect(client.getHealth().eventsQueued).toBe(0);
+    });
+  });
 });

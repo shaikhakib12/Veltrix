@@ -29,8 +29,22 @@ export function createIncidentsRouter(storage?: StorageInterface): Router {
       const orgId = req.tenantOrgId!;
       const status = req.query.status as IncidentStatus | undefined;
       const siteId = req.query.siteId as string | undefined;
-      const limit = req.query.limit ? parseInt(req.query.limit as string, 10) : 50;
-      const cursor = req.query.cursor as string | undefined;
+      const rawLimit = req.query.limit !== undefined ? String(req.query.limit) : '50';
+      const parsedLimit = Number.parseInt(rawLimit, 10);
+      if (!/^\d+$/.test(rawLimit) || parsedLimit < 1 || parsedLimit > 200) {
+        res.status(400).json({
+          success: false,
+          error: {
+            code: 'INVALID_QUERY_PARAMETERS',
+            message: 'limit must be an integer between 1 and 200',
+          },
+        });
+        return;
+      }
+      const limit = parsedLimit;
+      const cursor = typeof req.query.cursor === 'string' && req.query.cursor.trim()
+        ? req.query.cursor.trim()
+        : undefined;
 
       const result = await store.getIncidents(orgId, {
         status,

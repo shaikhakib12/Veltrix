@@ -22,6 +22,8 @@ import type {
   AuditState,
   WebsiteAsset,
   Integration,
+  ScanJobRecord,
+  AssessmentFindingEvidence,
 } from '@veltrix/shared';
 import type { StorageInterface, EventQueryOptions } from './storage-interface.js';
 import { signCursor, verifyCursor, computeFilterHash } from '../utils/cursor.js';
@@ -38,6 +40,8 @@ export class DynamoDBStore implements StorageInterface {
   private readonly auditStateTable: string;
   private readonly websitesTable: string;
   private readonly integrationsTable: string;
+  private readonly scansTable: string;
+  private readonly findingsTable: string;
 
   private static readonly GENESIS_HASH = '0'.repeat(64);
 
@@ -61,6 +65,8 @@ export class DynamoDBStore implements StorageInterface {
     this.auditStateTable = process.env.DYNAMODB_AUDIT_STATE_TABLE || `Veltrix-AuditState-${env}`;
     this.websitesTable = process.env.DYNAMODB_WEBSITES_TABLE || `Veltrix-WebsiteAssets-${env}`;
     this.integrationsTable = process.env.DYNAMODB_INTEGRATIONS_TABLE || `Veltrix-Integrations-${env}`;
+    this.scansTable = process.env.DYNAMODB_SCANS_TABLE || `Veltrix-VulnerabilityScans-${env}`;
+    this.findingsTable = process.env.DYNAMODB_FINDINGS_TABLE || `Veltrix-VulnerabilityFindings-${env}`;
   }
 
   // --- Exponential Backoff Retry Helper ---
@@ -359,7 +365,7 @@ export class DynamoDBStore implements StorageInterface {
       try {
         const verified = verifyCursor(options.cursor, orgId, options);
         exclusiveStartKey = verified.exclusiveStartKey;
-      } catch (err: unknown) {
+      } catch {
         throw new Error('INVALID_CURSOR');
       }
     }
@@ -410,7 +416,7 @@ export class DynamoDBStore implements StorageInterface {
         );
         if (pointerResult.Item) {
           const item = pointerResult.Item as SecurityEvent & Record<string, unknown>;
-          const { PK, SK, GSI1_PK, GSI1_SK, GSI2_PK, GSI2_SK, ...event } = item;
+          const { PK: _pk, SK: _sk, GSI1_PK: _g1p, GSI1_SK: _g1s, GSI2_PK: _g2p, GSI2_SK: _g2s, ...event } = item;
           return event as unknown as SecurityEvent;
         }
       } catch {
@@ -452,7 +458,7 @@ export class DynamoDBStore implements StorageInterface {
           )
         );
         const items = (queryRes.Items || []).map((it) => {
-          const { PK, SK, GSI1_PK, GSI1_SK, GSI2_PK, GSI2_SK, ...event } = it as Record<string, unknown>;
+          const { PK: _pk, SK: _sk, GSI1_PK: _g1p, GSI1_SK: _g1s, GSI2_PK: _g2p, GSI2_SK: _g2s, ...event } = it as Record<string, unknown>;
           return event as unknown as SecurityEvent;
         });
         if (items.length > 0 && items[0]) {
@@ -619,14 +625,14 @@ export class DynamoDBStore implements StorageInterface {
     if (options?.status) {
       filterConditions.push('#st = :st');
       exprNames['#st'] = 'status';
-      if (options?.siteId) {
-        filterConditions.push('(#sId = :sId OR #ev.#det.#sId = :sId)');
-        exprNames['#sId'] = 'siteId';
-        exprNames['#ev'] = 'evidence';
-        exprNames['#det'] = 'details';
-        exprValues[':sId'] = options.siteId;
-      }
       exprValues[':st'] = options.status;
+    }
+    if (options?.siteId) {
+      filterConditions.push('(#sId = :sId OR #ev.#det.#sId = :sId)');
+      exprNames['#sId'] = 'siteId';
+      exprNames['#ev'] = 'evidence';
+      exprNames['#det'] = 'details';
+      exprValues[':sId'] = options.siteId;
     }
 
     let exclusiveStartKey: Record<string, unknown> | undefined;
@@ -683,7 +689,7 @@ export class DynamoDBStore implements StorageInterface {
         return null;
       }
 
-      const { PK, SK, GSI1_PK, GSI1_SK, GSI2_PK, GSI2_SK, ...detection } = result.Item as Record<string, unknown>;
+      const { PK: _pk, SK: _sk, GSI1_PK: _g1p, GSI1_SK: _g1s, GSI2_PK: _g2p, GSI2_SK: _g2s, ...detection } = result.Item as Record<string, unknown>;
       return detection as unknown as Detection;
     } catch {
       return null;
@@ -829,7 +835,7 @@ export class DynamoDBStore implements StorageInterface {
         )
       );
       if (result.Item) {
-        const { PK, SK, GSI1_PK, GSI1_SK, GSI2_PK, GSI2_SK, ...incident } = result.Item as Record<string, unknown>;
+        const { PK: _pk, SK: _sk, GSI1_PK: _g1p, GSI1_SK: _g1s, GSI2_PK: _g2p, GSI2_SK: _g2s, ...incident } = result.Item as Record<string, unknown>;
         return incident as unknown as Incident;
       }
     } catch {
@@ -964,11 +970,11 @@ export class DynamoDBStore implements StorageInterface {
   async saveIndicator(indicator: ThreatIndicator): Promise<void> {
     const orgScope = indicator.orgId || 'global';
     const item = {
+      ...indicator,
       PK: `INDICATOR#${indicator.type}#${orgScope}`,
       SK: `VALUE#${indicator.value}`,
       GSI1_PK: `INDICATORID#${indicator.indicatorId}`,
       GSI1_SK: indicator.severity,
-      ...indicator,
     };
 
     await this.executeWithRetry(() =>
@@ -1086,11 +1092,11 @@ export class DynamoDBStore implements StorageInterface {
     const ttlEpoch = Math.floor(Date.now() / 1000) + 60 * 86400;
 
     const item = {
+      ...execution,
       PK: pk,
       SK: sk,
       GSI1_PK: `INCIDENT#${execution.incidentId}`,
       GSI1_SK: execution.executedAt || new Date().toISOString(),
-      ...execution,
       ttl: ttlEpoch,
     };
 
@@ -1323,13 +1329,13 @@ export class DynamoDBStore implements StorageInterface {
         Put: {
           TableName: this.websitesTable,
           Item: {
+            ...site,
             PK: `ORG#${site.orgId}`,
             SK: `SITE#${site.siteId}`,
             GSI1_PK: `ORG#${site.orgId}#STATUS#${site.status}`,
             GSI1_SK: normalizedDomain,
             GSI2_PK: `DOMAIN#${normalizedDomain}`,
             GSI2_SK: `ORG#${site.orgId}`,
-            ...site,
             primaryDomain: normalizedDomain,
           },
         },
@@ -1419,7 +1425,7 @@ export class DynamoDBStore implements StorageInterface {
 
     const response = await this.executeWithRetry(() => this.docClient.send(command));
     const items = (response.Items || []).map((raw) => {
-      const { PK, SK, GSI1_PK, GSI1_SK, GSI2_PK, GSI2_SK, ...site } = raw;
+      const { PK: _pk, SK: _sk, GSI1_PK: _g1p, GSI1_SK: _g1s, GSI2_PK: _g2p, GSI2_SK: _g2s, ...site } = raw;
       return site as WebsiteAsset;
     });
 
@@ -1449,7 +1455,7 @@ export class DynamoDBStore implements StorageInterface {
     );
 
     if (!response.Item) return null;
-    const { PK, SK, GSI1_PK, GSI1_SK, GSI2_PK, GSI2_SK, ...site } = response.Item;
+    const { PK: _pk, SK: _sk, GSI1_PK: _g1p, GSI1_SK: _g1s, GSI2_PK: _g2p, GSI2_SK: _g2s, ...site } = response.Item;
     return site as WebsiteAsset;
   }
 
@@ -1468,7 +1474,7 @@ export class DynamoDBStore implements StorageInterface {
     const response = await this.executeWithRetry(() => this.docClient.send(command));
     if (!response.Items || response.Items.length === 0 || !response.Items[0]) return null;
     const raw = response.Items[0];
-    const { PK, SK, GSI1_PK, GSI1_SK, GSI2_PK, GSI2_SK, ...site } = raw;
+    const { PK: _pk, SK: _sk, GSI1_PK: _g1p, GSI1_SK: _g1s, GSI2_PK: _g2p, GSI2_SK: _g2s, ...site } = raw;
     return site as WebsiteAsset;
   }
 
@@ -1533,11 +1539,11 @@ export class DynamoDBStore implements StorageInterface {
 
   async saveIntegration(integration: Integration): Promise<Integration> {
     const item = {
+      ...integration,
       PK: `ORG#${integration.orgId}`,
       SK: `INT#${integration.integrationId}`,
       GSI1_PK: `APIKEY#${integration.apiKeyHash}`,
       GSI1_SK: `ORG#${integration.orgId}`,
-      ...integration,
     };
 
     await this.executeWithRetry(() =>
@@ -1564,7 +1570,7 @@ export class DynamoDBStore implements StorageInterface {
 
     const response = await this.executeWithRetry(() => this.docClient.send(command));
     let items = (response.Items || []).map((raw) => {
-      const { PK, SK, GSI1_PK, GSI1_SK, ...i } = raw;
+      const { PK: _pk, SK: _sk, GSI1_PK: _g1p, GSI1_SK: _g1s, ...i } = raw;
       return i as Integration;
     });
 
@@ -1589,7 +1595,7 @@ export class DynamoDBStore implements StorageInterface {
     );
 
     if (!response.Item) return null;
-    const { PK, SK, GSI1_PK, GSI1_SK, ...item } = response.Item;
+    const { PK: _pk, SK: _sk, GSI1_PK: _g1p, GSI1_SK: _g1s, ...item } = response.Item;
     return item as Integration;
   }
 
@@ -1607,7 +1613,7 @@ export class DynamoDBStore implements StorageInterface {
     const response = await this.executeWithRetry(() => this.docClient.send(command));
     if (!response.Items || response.Items.length === 0 || !response.Items[0]) return null;
     const raw = response.Items[0];
-    const { PK, SK, GSI1_PK, GSI1_SK, ...item } = raw;
+    const { PK: _pk, SK: _sk, GSI1_PK: _g1p, GSI1_SK: _g1s, ...item } = raw;
     return item as Integration;
   }
 
@@ -1643,6 +1649,572 @@ export class DynamoDBStore implements StorageInterface {
       )
     );
     return true;
+  }
+
+
+  // --- Vulnerability Scans & Findings (Phase 8 - TASK-807, TASK-808) ---
+
+  private buildExclusiveStartKey(
+    rawItem: Record<string, unknown>,
+    indexName?: string
+  ): Record<string, unknown> | undefined {
+    if (rawItem.PK === undefined || rawItem.SK === undefined) {
+      return undefined;
+    }
+    const key: Record<string, unknown> = {
+      PK: rawItem.PK,
+      SK: rawItem.SK,
+    };
+    if (indexName?.startsWith('GSI1-')) {
+      if (rawItem.GSI1_PK === undefined || rawItem.GSI1_SK === undefined) {
+        return undefined;
+      }
+      key.GSI1_PK = rawItem.GSI1_PK;
+      key.GSI1_SK = rawItem.GSI1_SK;
+    } else if (indexName?.startsWith('GSI2-')) {
+      if (rawItem.GSI2_PK === undefined || rawItem.GSI2_SK === undefined) {
+        return undefined;
+      }
+      key.GSI2_PK = rawItem.GSI2_PK;
+      key.GSI2_SK = rawItem.GSI2_SK;
+    }
+    return key;
+  }
+
+  async saveScan(scan: ScanJobRecord): Promise<ScanJobRecord> {
+    const normalizedStatus = (scan.status || 'QUEUED').toUpperCase();
+    const item = {
+      ...scan,
+      PK: `ORG#${scan.orgId}`,
+      SK: `SCAN#${scan.scanId}`,
+      GSI1_PK: `ORG#${scan.orgId}#SITE#${scan.siteId}`,
+      GSI1_SK: scan.startedAt,
+      GSI2_PK: `ORG#${scan.orgId}#STATUS#${normalizedStatus}`,
+      GSI2_SK: scan.startedAt,
+    };
+
+    const command = new PutCommand({
+      TableName: this.scansTable,
+      Item: item,
+    });
+
+    await this.executeWithRetry(() => this.docClient.send(command));
+    return { ...scan };
+  }
+
+  async getScanById(orgId: string, scanId: string): Promise<ScanJobRecord | null> {
+    const command = new GetCommand({
+      TableName: this.scansTable,
+      Key: {
+        PK: `ORG#${orgId}`,
+        SK: `SCAN#${scanId}`,
+      },
+    });
+
+    const response = await this.executeWithRetry(() => this.docClient.send(command));
+    if (!response.Item) return null;
+    const { PK: _pk, SK: _sk, GSI1_PK: _g1p, GSI1_SK: _g1s, GSI2_PK: _g2p, GSI2_SK: _g2s, ...scan } = response.Item;
+    return scan as ScanJobRecord;
+  }
+
+  async listScans(
+    orgId: string,
+    options?: { siteId?: string; status?: string; limit?: number; cursor?: string }
+  ): Promise<{ items: ScanJobRecord[]; nextCursor?: string; total: number }> {
+    if (!orgId) {
+      throw new Error('orgId is required');
+    }
+    let startKey: Record<string, unknown> | undefined;
+    if (options?.cursor) {
+      const verified = verifyCursor(options.cursor, orgId, options as any);
+      startKey = verified.exclusiveStartKey;
+    }
+
+    const requestedLimit = Math.max(1, Math.min(options?.limit ?? 50, 100));
+    const normalizedStatus = options?.status ? options.status.toUpperCase() : undefined;
+    const matchingItems: ScanJobRecord[] = [];
+    let currentStartKey = startKey;
+    let nextCursorKey: Record<string, unknown> | undefined;
+
+    do {
+      const remaining = requestedLimit - matchingItems.length;
+      let command: QueryCommand;
+      let activeIndexName: string | undefined;
+
+      if (options?.siteId) {
+        activeIndexName = 'GSI1-SiteScans';
+        const exprNames: Record<string, string> = {};
+        const exprValues: Record<string, unknown> = {
+          ':gsi1Pk': `ORG#${orgId}#SITE#${options.siteId}`,
+        };
+        let filterExpr: string | undefined;
+        if (normalizedStatus) {
+          filterExpr = '#st = :status';
+          exprNames['#st'] = 'status';
+          exprValues[':status'] = normalizedStatus;
+        }
+        command = new QueryCommand({
+          TableName: this.scansTable,
+          IndexName: activeIndexName,
+          KeyConditionExpression: 'GSI1_PK = :gsi1Pk',
+          FilterExpression: filterExpr,
+          ExpressionAttributeNames: Object.keys(exprNames).length > 0 ? exprNames : undefined,
+          ExpressionAttributeValues: exprValues,
+          ScanIndexForward: false,
+          Limit: filterExpr ? requestedLimit : remaining,
+          ExclusiveStartKey: currentStartKey,
+        });
+      } else if (normalizedStatus) {
+        activeIndexName = 'GSI2-OrgScanStatus';
+        command = new QueryCommand({
+          TableName: this.scansTable,
+          IndexName: activeIndexName,
+          KeyConditionExpression: 'GSI2_PK = :gsi2Pk',
+          ExpressionAttributeValues: {
+            ':gsi2Pk': `ORG#${orgId}#STATUS#${normalizedStatus}`,
+          },
+          ScanIndexForward: false,
+          Limit: remaining,
+          ExclusiveStartKey: currentStartKey,
+        });
+      } else {
+        command = new QueryCommand({
+          TableName: this.scansTable,
+          KeyConditionExpression: 'PK = :pk AND begins_with(SK, :skPrefix)',
+          ExpressionAttributeValues: {
+            ':pk': `ORG#${orgId}`,
+            ':skPrefix': 'SCAN#',
+          },
+          ScanIndexForward: false,
+          Limit: remaining,
+          ExclusiveStartKey: currentStartKey,
+        });
+      }
+
+      const response = await this.executeWithRetry(() => this.docClient.send(command));
+      const rawItems = (response.Items || []) as Array<Record<string, unknown>>;
+      const pageLastKey = response.LastEvaluatedKey as Record<string, unknown> | undefined;
+
+      const matchesScan = (raw: Record<string, unknown>): boolean => {
+        if (normalizedStatus && String(raw.status || '').toUpperCase() !== normalizedStatus) {
+          return false;
+        }
+        return true;
+      };
+
+      let stoppedEarlyAt = -1;
+      let lastConsumedRaw: Record<string, unknown> | undefined;
+
+      for (let i = 0; i < rawItems.length; i++) {
+        const raw = rawItems[i]!;
+        if (!matchesScan(raw)) {
+          continue;
+        }
+        const { PK: _pk, SK: _sk, GSI1_PK: _g1p, GSI1_SK: _g1s, GSI2_PK: _g2p, GSI2_SK: _g2s, ...item } = raw;
+        matchingItems.push(item as unknown as ScanJobRecord);
+        lastConsumedRaw = raw;
+        if (matchingItems.length === requestedLimit) {
+          if (i < rawItems.length - 1) {
+            stoppedEarlyAt = i;
+          }
+          break;
+        }
+      }
+
+      if (stoppedEarlyAt >= 0 && lastConsumedRaw) {
+        const hasRemainingMatchesInBatch = rawItems.slice(stoppedEarlyAt + 1).some(matchesScan);
+        if (hasRemainingMatchesInBatch || pageLastKey) {
+          nextCursorKey = this.buildExclusiveStartKey(lastConsumedRaw, activeIndexName);
+          if (!nextCursorKey) {
+            throw new Error(
+              'DYNAMODB_CURSOR_KEY_MISSING: Unable to build continuation cursor from item key attributes.'
+            );
+          }
+        } else {
+          nextCursorKey = undefined;
+        }
+        break;
+      }
+
+      nextCursorKey = pageLastKey;
+      currentStartKey = pageLastKey;
+    } while (matchingItems.length < requestedLimit && currentStartKey);
+
+    const filterHash = computeFilterHash(options as any);
+    const nextCursor = nextCursorKey
+      ? signCursor({
+          orgId,
+          filterHash,
+          exclusiveStartKey: nextCursorKey,
+        })
+      : undefined;
+
+    return {
+      items: matchingItems,
+      nextCursor,
+      total: matchingItems.length,
+    };
+  }
+
+  async updateScan(
+    orgId: string,
+    scanId: string,
+    updates: Partial<ScanJobRecord>
+  ): Promise<ScanJobRecord | null> {
+    const existing = await this.getScanById(orgId, scanId);
+    if (!existing) return null;
+
+    const merged: ScanJobRecord = {
+      ...existing,
+      ...updates,
+      scanId: existing.scanId,
+      orgId: existing.orgId,
+      siteId: existing.siteId,
+    };
+
+    return this.saveScan(merged);
+  }
+
+  async saveFinding(finding: AssessmentFindingEvidence): Promise<AssessmentFindingEvidence> {
+    const severity = (finding.severity || 'INFORMATIONAL').toUpperCase();
+    const status = ((finding.status as string) || 'OPEN').toUpperCase();
+    const gsi1Sk = `SEVERITY#${severity}#STATUS#${status}#${finding.findingId}`;
+
+    const item = {
+      ...finding,
+      PK: `ORG#${finding.orgId}`,
+      SK: `FINDING#${finding.findingId}`,
+      GSI1_PK: `ORG#${finding.orgId}#SITE#${finding.siteId}`,
+      GSI1_SK: gsi1Sk,
+      GSI2_PK: `ORG#${finding.orgId}#SCAN#${finding.scanId}`,
+      GSI2_SK: finding.findingId,
+    };
+
+    const command = new PutCommand({
+      TableName: this.findingsTable,
+      Item: item,
+    });
+
+    await this.executeWithRetry(() => this.docClient.send(command));
+    return { ...finding };
+  }
+
+  async getFindingById(orgId: string, findingId: string): Promise<AssessmentFindingEvidence | null> {
+    const command = new GetCommand({
+      TableName: this.findingsTable,
+      Key: {
+        PK: `ORG#${orgId}`,
+        SK: `FINDING#${findingId}`,
+      },
+    });
+
+    const response = await this.executeWithRetry(() => this.docClient.send(command));
+    if (!response.Item) return null;
+    const { PK: _pk, SK: _sk, GSI1_PK: _g1p, GSI1_SK: _g1s, GSI2_PK: _g2p, GSI2_SK: _g2s, ...finding } = response.Item;
+    return finding as AssessmentFindingEvidence;
+  }
+
+  async listFindings(
+    orgId: string,
+    options?: {
+      siteId?: string;
+      scanId?: string;
+      severity?: string;
+      status?: string;
+      confidence?: string;
+      limit?: number;
+      cursor?: string;
+    }
+  ): Promise<{ items: AssessmentFindingEvidence[]; nextCursor?: string; total: number }> {
+    if (!orgId) {
+      throw new Error('orgId is required');
+    }
+    let startKey: Record<string, unknown> | undefined;
+    if (options?.cursor) {
+      const verified = verifyCursor(options.cursor, orgId, options as any);
+      startKey = verified.exclusiveStartKey;
+    }
+
+    const requestedLimit = Math.max(1, Math.min(options?.limit ?? 50, 100));
+    const normalizedSeverity =
+      options?.severity && options.severity !== 'ALL' ? options.severity.toUpperCase() : undefined;
+    const normalizedStatus = options?.status ? options.status.toUpperCase() : undefined;
+    const normalizedConfidence = options?.confidence ? options.confidence.toUpperCase() : undefined;
+
+    const matchingItems: AssessmentFindingEvidence[] = [];
+    let currentStartKey = startKey;
+    let nextCursorKey: Record<string, unknown> | undefined;
+
+    do {
+      const remaining = requestedLimit - matchingItems.length;
+      let command: QueryCommand;
+      let activeIndexName: string | undefined;
+
+      if (options?.scanId) {
+        activeIndexName = 'GSI2-ScanFindings';
+        let filterExpr: string | undefined;
+        const exprNames: Record<string, string> = {};
+        const exprValues: Record<string, unknown> = {
+          ':scanPk': `ORG#${orgId}#SCAN#${options.scanId}`,
+        };
+
+        const filterParts: string[] = [];
+        if (normalizedSeverity) {
+          filterParts.push('#sev = :severity');
+          exprNames['#sev'] = 'severity';
+          exprValues[':severity'] = normalizedSeverity;
+        }
+        if (normalizedStatus) {
+          filterParts.push('#st = :status');
+          exprNames['#st'] = 'status';
+          exprValues[':status'] = normalizedStatus;
+        }
+        if (normalizedConfidence) {
+          filterParts.push('#conf = :confidence');
+          exprNames['#conf'] = 'confidence';
+          exprValues[':confidence'] = normalizedConfidence;
+        }
+        if (filterParts.length > 0) {
+          filterExpr = filterParts.join(' AND ');
+        }
+
+        command = new QueryCommand({
+          TableName: this.findingsTable,
+          IndexName: activeIndexName,
+          KeyConditionExpression: 'GSI2_PK = :scanPk',
+          FilterExpression: filterExpr,
+          ExpressionAttributeNames: Object.keys(exprNames).length > 0 ? exprNames : undefined,
+          ExpressionAttributeValues: exprValues,
+          Limit: filterExpr ? requestedLimit : remaining,
+          ExclusiveStartKey: currentStartKey,
+        });
+      } else if (options?.siteId) {
+        activeIndexName = 'GSI1-FindingTriage';
+        let keyCondition = 'GSI1_PK = :sitePk';
+        const filterParts: string[] = [];
+        const exprNames: Record<string, string> = {};
+        const exprValues: Record<string, unknown> = {
+          ':sitePk': `ORG#${orgId}#SITE#${options.siteId}`,
+        };
+
+        if (normalizedSeverity) {
+          if (normalizedStatus) {
+            keyCondition += ' AND begins_with(GSI1_SK, :gsi1Prefix)';
+            exprValues[':gsi1Prefix'] = `SEVERITY#${normalizedSeverity}#STATUS#${normalizedStatus}#`;
+          } else {
+            keyCondition += ' AND begins_with(GSI1_SK, :gsi1Prefix)';
+            exprValues[':gsi1Prefix'] = `SEVERITY#${normalizedSeverity}#`;
+          }
+        } else if (normalizedStatus) {
+          filterParts.push('#st = :status');
+          exprNames['#st'] = 'status';
+          exprValues[':status'] = normalizedStatus;
+        }
+        if (normalizedConfidence) {
+          filterParts.push('#conf = :confidence');
+          exprNames['#conf'] = 'confidence';
+          exprValues[':confidence'] = normalizedConfidence;
+        }
+        const filterExpr = filterParts.length > 0 ? filterParts.join(' AND ') : undefined;
+
+        command = new QueryCommand({
+          TableName: this.findingsTable,
+          IndexName: activeIndexName,
+          KeyConditionExpression: keyCondition,
+          FilterExpression: filterExpr,
+          ExpressionAttributeNames: Object.keys(exprNames).length > 0 ? exprNames : undefined,
+          ExpressionAttributeValues: exprValues,
+          Limit: filterExpr ? requestedLimit : remaining,
+          ExclusiveStartKey: currentStartKey,
+        });
+      } else {
+        let filterExpr: string | undefined;
+        const exprNames: Record<string, string> = {};
+        const exprValues: Record<string, unknown> = {
+          ':pk': `ORG#${orgId}`,
+          ':skPrefix': 'FINDING#',
+        };
+
+        const filterParts: string[] = [];
+        if (normalizedSeverity) {
+          filterParts.push('#sev = :severity');
+          exprNames['#sev'] = 'severity';
+          exprValues[':severity'] = normalizedSeverity;
+        }
+        if (normalizedStatus) {
+          filterParts.push('#st = :status');
+          exprNames['#st'] = 'status';
+          exprValues[':status'] = normalizedStatus;
+        }
+        if (normalizedConfidence) {
+          filterParts.push('#conf = :confidence');
+          exprNames['#conf'] = 'confidence';
+          exprValues[':confidence'] = normalizedConfidence;
+        }
+        if (filterParts.length > 0) {
+          filterExpr = filterParts.join(' AND ');
+        }
+
+        command = new QueryCommand({
+          TableName: this.findingsTable,
+          KeyConditionExpression: 'PK = :pk AND begins_with(SK, :skPrefix)',
+          FilterExpression: filterExpr,
+          ExpressionAttributeNames: Object.keys(exprNames).length > 0 ? exprNames : undefined,
+          ExpressionAttributeValues: exprValues,
+          Limit: filterExpr ? requestedLimit : remaining,
+          ExclusiveStartKey: currentStartKey,
+        });
+      }
+
+      const response = await this.executeWithRetry(() => this.docClient.send(command));
+      const rawItems = (response.Items || []) as Array<Record<string, unknown>>;
+      const pageLastKey = response.LastEvaluatedKey as Record<string, unknown> | undefined;
+
+      const matchesFinding = (raw: Record<string, unknown>): boolean => {
+        if (normalizedSeverity && String(raw.severity || '').toUpperCase() !== normalizedSeverity) {
+          return false;
+        }
+        if (normalizedStatus && String(raw.status || 'OPEN').toUpperCase() !== normalizedStatus) {
+          return false;
+        }
+        if (
+          normalizedConfidence &&
+          String(raw.confidence || '').toUpperCase() !== normalizedConfidence
+        ) {
+          return false;
+        }
+        return true;
+      };
+
+      let stoppedEarlyAt = -1;
+      let lastConsumedRaw: Record<string, unknown> | undefined;
+
+      for (let i = 0; i < rawItems.length; i++) {
+        const raw = rawItems[i]!;
+        if (!matchesFinding(raw)) {
+          continue;
+        }
+        const { PK: _pk, SK: _sk, GSI1_PK: _g1p, GSI1_SK: _g1s, GSI2_PK: _g2p, GSI2_SK: _g2s, ...item } = raw;
+        matchingItems.push(item as unknown as AssessmentFindingEvidence);
+        lastConsumedRaw = raw;
+        if (matchingItems.length === requestedLimit) {
+          if (i < rawItems.length - 1) {
+            stoppedEarlyAt = i;
+          }
+          break;
+        }
+      }
+
+      if (stoppedEarlyAt >= 0 && lastConsumedRaw) {
+        const hasRemainingMatchesInBatch = rawItems.slice(stoppedEarlyAt + 1).some(matchesFinding);
+        if (hasRemainingMatchesInBatch || pageLastKey) {
+          nextCursorKey = this.buildExclusiveStartKey(lastConsumedRaw, activeIndexName);
+          if (!nextCursorKey) {
+            throw new Error(
+              'DYNAMODB_CURSOR_KEY_MISSING: Unable to build continuation cursor from item key attributes.'
+            );
+          }
+        } else {
+          nextCursorKey = undefined;
+        }
+        break;
+      }
+
+      nextCursorKey = pageLastKey;
+      currentStartKey = pageLastKey;
+    } while (matchingItems.length < requestedLimit && currentStartKey);
+
+    // Sort descending by discoveredAt within page (global pagination order follows index sort key)
+    matchingItems.sort((a, b) => new Date(b.discoveredAt).getTime() - new Date(a.discoveredAt).getTime());
+
+    const filterHash = computeFilterHash(options as any);
+    const nextCursor = nextCursorKey
+      ? signCursor({
+          orgId,
+          filterHash,
+          exclusiveStartKey: nextCursorKey,
+        })
+      : undefined;
+
+    return {
+      items: matchingItems,
+      nextCursor,
+      total: matchingItems.length,
+    };
+  }
+
+  async updateFinding(
+    orgId: string,
+    findingId: string,
+    updates: Partial<AssessmentFindingEvidence>,
+    options?: { expectedUpdatedAt?: string }
+  ): Promise<AssessmentFindingEvidence | null> {
+    const existing = await this.getFindingById(orgId, findingId);
+    if (!existing) return null;
+
+    if (
+      options?.expectedUpdatedAt !== undefined &&
+      existing.updatedAt !== options.expectedUpdatedAt
+    ) {
+      const conflict = new Error(
+        `CONCURRENT_UPDATE_CONFLICT: Finding '${findingId}' was modified by another request.`
+      );
+      (conflict as any).name = 'ConditionalCheckFailedException';
+      (conflict as any).code = 'CONCURRENT_UPDATE_CONFLICT';
+      throw conflict;
+    }
+
+    const merged: AssessmentFindingEvidence = {
+      ...existing,
+      ...updates,
+      findingId: existing.findingId,
+      orgId: existing.orgId,
+      siteId: existing.siteId,
+      scanId: existing.scanId,
+      updatedAt: new Date().toISOString(),
+    };
+
+    if (options?.expectedUpdatedAt !== undefined) {
+      const severity = (merged.severity || 'INFORMATIONAL').toUpperCase();
+      const status = ((merged.status as string) || 'OPEN').toUpperCase();
+      const gsi1Sk = `SEVERITY#${severity}#STATUS#${status}#${merged.findingId}`;
+      const item = {
+        ...merged,
+        PK: `ORG#${merged.orgId}`,
+        SK: `FINDING#${merged.findingId}`,
+        GSI1_PK: `ORG#${merged.orgId}#SITE#${merged.siteId}`,
+        GSI1_SK: gsi1Sk,
+        GSI2_PK: `ORG#${merged.orgId}#SCAN#${merged.scanId}`,
+        GSI2_SK: merged.findingId,
+      };
+      try {
+        await this.executeWithRetry(() =>
+          this.docClient.send(
+            new PutCommand({
+              TableName: this.findingsTable,
+              Item: item,
+              ConditionExpression: 'attribute_exists(PK) AND updatedAt = :expectedUpdatedAt',
+              ExpressionAttributeValues: {
+                ':expectedUpdatedAt': options.expectedUpdatedAt,
+              },
+            })
+          )
+        );
+        return { ...merged };
+      } catch (err: unknown) {
+        if ((err as { name?: string })?.name === 'ConditionalCheckFailedException') {
+          const conflict = new Error(
+            `CONCURRENT_UPDATE_CONFLICT: Finding '${findingId}' was modified by another request.`
+          );
+          (conflict as any).name = 'ConditionalCheckFailedException';
+          (conflict as any).code = 'CONCURRENT_UPDATE_CONFLICT';
+          throw conflict;
+        }
+        throw err;
+      }
+    }
+
+    return this.saveFinding(merged);
   }
 
 }

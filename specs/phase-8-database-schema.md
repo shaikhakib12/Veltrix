@@ -42,8 +42,9 @@ erDiagram
     }
 
     VULNERABILITY_FINDING {
-        string siteKey PK
-        string findingKey SK
+        string orgId PK
+        string findingId SK
+        string siteId GSI1_PK
         string scanId GSI2_PK
         string severity
         number cvssScore
@@ -110,7 +111,7 @@ Tracks the lifecycle, execution progress, metrics, and parameters of vulnerabili
 | Attribute Name | Type | Key Type | Description / Format |
 | :--- | :--- | :--- | :--- |
 | `PK` | String | **Partition Key** | `ORG#{orgId}` |
-| `SK` | String | **Sort Key** | `SCAN#{queuedAtIso}#{scanId}` |
+| `SK` | String | **Sort Key** | `SCAN#{scanId}` (Deterministic O(1) point-lookup key) |
 | `scanId` | String | Attribute | Canonical UUID: `scan-018d5f31-...` |
 | `orgId` | String | Attribute | Tenant identifier: `org-enterprise-01` |
 | `siteId` | String | Attribute | Targeted site asset ID |
@@ -127,13 +128,13 @@ Tracks the lifecycle, execution progress, metrics, and parameters of vulnerabili
 | `ttl` | Number | Attribute | Epoch seconds for automated record cleanup (retention: 90 days) |
 
 #### Global Secondary Indexes:
-- **`GSI1-SiteScans`:**
-  - `GSI1_PK`: `SITE#{siteId}`
-  - `GSI1_SK`: `queuedAt` (ISO 8601)
-  - **Purpose:** Chronological query of scans executed against a specific website asset.
+- **`GSI1-SiteScans` (Strict Tenant-Isolated):**
+  - `GSI1_PK`: `ORG#{orgId}#SITE#{siteId}`
+  - `GSI1_SK`: `startedAt` (ISO 8601)
+  - **Purpose:** Strict tenant-isolated chronological query of scans executed against a specific website asset.
 - **`GSI2-OrgScanStatus`:**
   - `GSI2_PK`: `ORG#{orgId}#STATUS#{status}`
-  - `GSI2_SK`: `queuedAt` (ISO 8601)
+  - `GSI2_SK`: `startedAt` (ISO 8601)
   - **Purpose:** Query all active or queued scans to enforce concurrency ceilings (max 3 per org).
 
 ---
@@ -143,8 +144,8 @@ Stores individual discovered vulnerabilities, reproduction metadata, CVSS metric
 
 | Attribute Name | Type | Key Type | Description / Format |
 | :--- | :--- | :--- | :--- |
-| `PK` | String | **Partition Key** | `ORG#{orgId}#SITE#{siteId}` |
-| `SK` | String | **Sort Key** | `FINDING#{severity}#{findingFingerprint}` |
+| `PK` | String | **Partition Key** | `ORG#{orgId}` |
+| `SK` | String | **Sort Key** | `FINDING#{findingId}` (Deterministic O(1) point-lookup and triage update key) |
 | `findingId` | String | Attribute | Canonical UUID: `find-018d5f32-...` |
 | `findingFingerprint` | String | Attribute | Deterministic SHA-256 hash: `hash(siteId, vulnType, endpoint, param)` |
 | `scanId` | String | Attribute | Originating scan job ID |
@@ -169,14 +170,14 @@ Stores individual discovered vulnerabilities, reproduction metadata, CVSS metric
 | `updatedBy` | String | Attribute | User ID of analyst triaging finding |
 
 #### Global Secondary Indexes:
-- **`GSI1-FindingTriage`:**
-  - `GSI1_PK`: `ORG#{orgId}#STATUS#{status}`
-  - `GSI1_SK`: `cvssScore` (Numeric descending)
-  - **Purpose:** Prioritized triage queue for open findings ordered by risk severity.
-- **`GSI2-ScanFindings`:**
-  - `GSI2_PK`: `SCAN#{scanId}`
+- **`GSI1-FindingTriage` (Tenant Site Findings & Triage):**
+  - `GSI1_PK`: `ORG#{orgId}#SITE#{siteId}`
+  - `GSI1_SK`: `SEVERITY#{severity}#STATUS#{status}#{findingId}`
+  - **Purpose:** Strict tenant-isolated site-level triage, severity prioritization, and status filtering with deterministic finding deduplication.
+- **`GSI2-ScanFindings` (Strict Tenant-Isolated):**
+  - `GSI2_PK`: `ORG#{orgId}#SCAN#{scanId}`
   - `GSI2_SK`: `findingId`
-  - **Purpose:** Immediate retrieval of all findings discovered in a specific scan run.
+  - **Purpose:** Strict tenant-isolated immediate retrieval of all findings discovered in a specific scan run.
 
 ---
 
@@ -217,10 +218,12 @@ const transactItems = [
 ```
 
 ### 3.2 Atomic Scan Dispatch & Worker Claiming
+> Note: Conditional write examples below reflect proposed worker-claiming / abort-request locking semantics for distributed deployment. Current `DynamoDBStore` uses `SK: SCAN#${scanId}` (matching Section 2.2) with full-record `PutCommand`.
+
 ```typescript
 const updateParams = {
   TableName: 'Veltrix-VulnerabilityScans-dev',
-  Key: { PK: `ORG#${orgId}`, SK: `SCAN#${queuedAt}#${scanId}` },
+  Key: { PK: `ORG#${orgId}`, SK: `SCAN#${scanId}` },
   UpdateExpression: 'SET #s = :running, startedAt = :now, workerId = :workerId',
   ConditionExpression: '#s = :queued',
   ExpressionAttributeNames: { '#s': 'status' },
@@ -237,7 +240,7 @@ const updateParams = {
 ```typescript
 const abortParams = {
   TableName: 'Veltrix-VulnerabilityScans-dev',
-  Key: { PK: `ORG#${orgId}`, SK: `SCAN#${queuedAt}#${scanId}` },
+  Key: { PK: `ORG#${orgId}`, SK: `SCAN#${scanId}` },
   UpdateExpression: 'SET #s = :abortReq, abortedBy = :userId, abortReason = :reason',
   ConditionExpression: '#s IN (:running, :queued)',
   ExpressionAttributeNames: { '#s': 'status' },

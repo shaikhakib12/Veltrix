@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import {
   ShieldAlert,
   Flame,
@@ -35,9 +35,11 @@ export function WebsiteAttackMonitoring() {
     fetchWebsites()
       .then((res) => {
         setWebsites(res.sites || []);
-        if (res.sites && res.sites.length > 0 && !selectedSiteId) {
+        if (res.sites && res.sites.length > 0) {
           const firstSite = res.sites[0];
-          if (firstSite) setSelectedSiteId(firstSite.siteId);
+          if (firstSite) {
+            setSelectedSiteId((prev) => prev || firstSite.siteId);
+          }
         }
       })
       .catch((err) => {
@@ -45,8 +47,8 @@ export function WebsiteAttackMonitoring() {
       });
   }, []);
 
-  // Fetch telemetry whenever selected website or active subview changes
-  const loadData = async () => {
+  // Fetch telemetry whenever selected website changes
+  const loadData = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
@@ -78,11 +80,11 @@ export function WebsiteAttackMonitoring() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [selectedSiteId]);
 
   useEffect(() => {
     void loadData();
-  }, [selectedSiteId]);
+  }, [loadData]);
 
   // Handle quick incident containment
   const handleContainIncident = async (incidentId: string) => {

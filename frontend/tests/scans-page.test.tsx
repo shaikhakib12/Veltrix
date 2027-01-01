@@ -9,30 +9,37 @@ describe('ScansPage Component (TASK-4)', () => {
   it('renders live scan jobs from query cache and displays Phase 8 profiles and stages', () => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 
-    qc.setQueryData(['scans'], [
+    qc.setQueryData(
+      ['scans', { status: undefined, cursor: undefined, limit: 50 }],
       {
-        scanId: 'scan-live-001',
-        siteId: 'site-shop-01',
-        targetDomain: 'shop.veltrix.io',
-        profile: 'STANDARD_ACTIVE',
-        status: 'RUNNING',
-        currentStage: 'ACTIVE_PROBING',
-        progressPercent: 50,
-        findingsCount: 2,
-        startedAt: new Date().toISOString(),
-      },
-      {
-        scanId: 'scan-live-002',
-        siteId: 'site-shop-01',
-        targetDomain: 'shop.veltrix.io',
-        profile: 'PASSIVE_BASELINE',
-        status: 'COMPLETED',
-        currentStage: 'REPORT_GENERATION',
-        progressPercent: 100,
-        findingsCount: 4,
-        startedAt: new Date().toISOString(),
-      },
-    ]);
+        items: [
+          {
+            scanId: 'scan-live-001',
+            siteId: 'site-shop-01',
+            targetDomain: 'shop.veltrix.io',
+            profile: 'STANDARD_ACTIVE',
+            status: 'RUNNING',
+            currentStage: 'ACTIVE_PROBING',
+            progressPercent: 50,
+            findingsCount: 2,
+            startedAt: new Date().toISOString(),
+          },
+          {
+            scanId: 'scan-live-002',
+            siteId: 'site-shop-01',
+            targetDomain: 'shop.veltrix.io',
+            profile: 'PASSIVE_BASELINE',
+            status: 'COMPLETED',
+            currentStage: 'REPORT_GENERATION',
+            progressPercent: 100,
+            findingsCount: 4,
+            startedAt: new Date().toISOString(),
+          },
+        ],
+        total: 2,
+        nextCursor: 'cursor-next-page',
+      }
+    );
 
     qc.setQueryData(['websites'], {
       success: true,

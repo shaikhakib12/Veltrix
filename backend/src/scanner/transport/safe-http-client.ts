@@ -13,6 +13,7 @@ import tls from 'node:tls';
 import {
   type DnsResolverInterface,
   type SocketConnectorInterface,
+  type RateLimiterInterface,
   type SafeHttpRequestOptions,
   type SafeHttpResponse,
   type SanitizedTlsMetadata,
@@ -34,6 +35,7 @@ export interface SafeHttpClientOptions {
   dnsResolver?: DnsResolverInterface;
   socketConnector?: SocketConnectorInterface;
   socketRegistry?: ActiveSocketRegistry;
+  rateLimiter?: RateLimiterInterface;
   allowLoopbackForTesting?: boolean;
 }
 
@@ -120,6 +122,8 @@ export class SafeHttpClient {
   private readonly socketConnector: SocketConnectorInterface;
   private readonly socketRegistry: ActiveSocketRegistry;
   private readonly allowLoopbackForTesting: boolean;
+  private readonly rateLimiter?: RateLimiterInterface;
+  private requestsSentCount = 0;
 
   constructor(options?: SafeHttpClientOptions) {
     if (process.env.NODE_ENV === 'production') {
@@ -146,6 +150,15 @@ export class SafeHttpClient {
 
     this.socketConnector = options?.socketConnector || new DefaultSocketConnector();
     this.socketRegistry = options?.socketRegistry || defaultActiveSocketRegistry;
+    this.rateLimiter = options?.rateLimiter;
+  }
+
+  public getRequestsSentCount(): number {
+    return this.requestsSentCount;
+  }
+
+  public resetRequestsSentCount(): void {
+    this.requestsSentCount = 0;
   }
 
   async get(url: string, options: SafeHttpRequestOptions): Promise<SafeHttpResponse> {
@@ -219,6 +232,11 @@ export class SafeHttpClient {
           );
         }
 
+        const effectiveLimiter = options.rateLimiter ?? this.rateLimiter;
+        if (effectiveLimiter) {
+          await effectiveLimiter.acquire(globalTimeoutController.signal);
+        }
+
         // 2. Pre-flight Request Scope & Authorization Guard
         validateRequestScope(currentUrl, currentMethod, options.context, { maxRedirects });
 
@@ -281,6 +299,7 @@ export class SafeHttpClient {
         const pinnedFamily = dnsResolution.family;
 
         // 5. Execute Single Safe HTTP Hop
+        this.requestsSentCount++;
         const hopResponse = await this.executeHop({
           url: currentUrl,
           method: currentMethod,
@@ -294,6 +313,19 @@ export class SafeHttpClient {
           remainingTimeoutMs,
           signal: globalTimeoutController.signal,
         });
+
+        // Adaptive backoff on HTTP 429 and 503
+        if (effectiveLimiter && (hopResponse.statusCode === 429 || hopResponse.statusCode === 503)) {
+          let retryAfterSec: number | undefined;
+          const retryHeader = hopResponse.rawIncoming.headers['retry-after'];
+          if (typeof retryHeader === 'string') {
+            const parsed = parseInt(retryHeader, 10);
+            if (!isNaN(parsed) && parsed > 0) {
+              retryAfterSec = parsed;
+            }
+          }
+          effectiveLimiter.reportBackoff(retryAfterSec);
+        }
 
         // 6. Evaluate Redirect
         const isRedirect = [301, 302, 303, 307, 308].includes(hopResponse.statusCode);

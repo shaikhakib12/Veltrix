@@ -9,7 +9,7 @@ export class VeltrixClient {
   private buffer: RingBuffer;
   private sanitizer: DataSanitizer;
   private flushTimer?: NodeJS.Timeout;
-  private isFlushing = false;
+  private activeFlushPromise: Promise<void> | null = null;
   private isClosed = false;
 
   private eventsSent = 0;
@@ -108,21 +108,34 @@ export class VeltrixClient {
   }
 
   async flush(): Promise<void> {
-    if (this.config.disabled || this.isFlushing || this.buffer.size() === 0) {
+    if (this.config.disabled) {
       return;
     }
 
-    this.isFlushing = true;
+    if (this.activeFlushPromise) {
+      return this.activeFlushPromise;
+    }
 
-    try {
+    if (this.buffer.size() === 0) {
+      return;
+    }
+
+    const flushWork = (async () => {
       while (this.buffer.size() > 0) {
         const batch = this.buffer.drain(100);
         if (batch.length === 0) break;
 
         await this.dispatchBatchWithRetry(batch);
       }
+    })();
+
+    this.activeFlushPromise = flushWork;
+    try {
+      await flushWork;
     } finally {
-      this.isFlushing = false;
+      if (this.activeFlushPromise === flushWork) {
+        this.activeFlushPromise = null;
+      }
     }
   }
 
@@ -230,6 +243,14 @@ export class VeltrixClient {
       clearInterval(this.flushTimer);
       this.flushTimer = undefined;
     }
-    await this.flush();
+
+    // Wait for any in-flight flush and drain any events buffered prior to close().
+    while (this.activeFlushPromise || (!this.config.disabled && this.buffer.size() > 0)) {
+      if (this.activeFlushPromise) {
+        await this.activeFlushPromise;
+      } else {
+        await this.flush();
+      }
+    }
   }
 }

@@ -85,6 +85,7 @@ export function createWebsitesRouter(options?: {
         status: 'PENDING_VERIFICATION',
         riskTier: data.riskTier,
         tags: data.tags,
+        approvedEndpointPrefixes: data.approvedEndpointPrefixes,
         verificationToken: challenge.token,
         tokenHash: challenge.tokenHash,
         tokenCreatedAt: nowIso,

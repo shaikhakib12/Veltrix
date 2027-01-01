@@ -419,11 +419,28 @@ export async function fetchScanAuthorization(siteId: string) {
 
 // --- Vulnerability Scans (Phase 8) -------------------------------------------
 
-export async function fetchScans(params?: { siteId?: string; status?: string }) {
-  const response = await apiRequest<ApiResponse<{ items: import('./types').ScanJob[]; total: number }>>(
-    `/scans${buildQuery(params || {})}`
-  );
-  return response.data.items;
+export interface ScanQueryParams {
+  siteId?: string;
+  status?: string;
+  limit?: number;
+  cursor?: string;
+}
+
+export async function fetchScans(
+  params?: ScanQueryParams
+): Promise<import('./types').PaginatedResult<import('./types').ScanJob>> {
+  const response = await apiRequest<
+    ApiResponse<{
+      items: import('./types').ScanJob[];
+      total: number;
+      nextCursor?: string;
+    }>
+  >(`/scans${buildQuery(params || {})}`);
+  return {
+    items: response.data.items || [],
+    total: response.data.total ?? response.data.items?.length ?? 0,
+    nextCursor: response.data.nextCursor,
+  };
 }
 
 export async function createScan(input: import('./types').CreateScanInput) {
@@ -444,20 +461,54 @@ export async function abortScan(scanId: string) {
 
 // --- Vulnerability Findings (Phase 8) ----------------------------------------
 
-export async function fetchFindings(params?: {
+export interface FindingQueryParams {
   siteId?: string;
+  scanId?: string;
   severity?: string;
+  status?: string;
   confidence?: string;
-}) {
+  limit?: number;
+  cursor?: string;
+}
+
+export async function fetchFindings(
+  params?: FindingQueryParams
+): Promise<import('./types').PaginatedResult<import('./types').FindingDetail>> {
   const response = await apiRequest<
-    ApiResponse<{ items: import('./types').FindingDetail[]; total: number }>
+    ApiResponse<{
+      items: import('./types').FindingDetail[];
+      total: number;
+      nextCursor?: string;
+    }>
   >(`/findings${buildQuery(params || {})}`);
-  return response.data.items;
+  return {
+    items: response.data.items || [],
+    total: response.data.total ?? response.data.items?.length ?? 0,
+    nextCursor: response.data.nextCursor,
+  };
 }
 
 export async function fetchFinding(findingId: string) {
   const response = await apiRequest<ApiResponse<import('./types').FindingDetail>>(
     `/findings/${findingId}`
+  );
+  return response.data;
+}
+
+export async function updateFindingStatus(
+  findingId: string,
+  payload: { status: import('./types').FindingStatus; justification?: string }
+) {
+  const response = await apiRequest<ApiResponse<import('./types').FindingDetail>>(
+    `/findings/${findingId}`,
+    { method: 'PATCH', body: payload }
+  );
+  return response.data;
+}
+
+export async function verifyFindingEvidence(findingId: string) {
+  const response = await apiRequest<ApiResponse<import('./types').EvidenceVerificationResult>>(
+    `/findings/${findingId}/verify-evidence`
   );
   return response.data;
 }

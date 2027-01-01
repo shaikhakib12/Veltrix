@@ -129,7 +129,7 @@ export function createIntegrationsRouter() {
       const items = await storage.getIntegrations(orgId, siteId);
 
       // Sanitize: never return secretKey or apiKeyHash
-      const sanitized = items.map(({ secretKey, apiKeyHash, ...rest }) => rest);
+      const sanitized = items.map(({ secretKey: _secretKey, apiKeyHash: _apiKeyHash, ...rest }) => rest);
 
       return res.status(200).json({
         success: true,
@@ -158,7 +158,7 @@ export function createIntegrationsRouter() {
         });
       }
 
-      const { secretKey, apiKeyHash, ...sanitized } = item;
+      const { secretKey: _secretKey, apiKeyHash: _apiKeyHash, ...sanitized } = item;
       return res.status(200).json({
         success: true,
         integration: sanitized,
@@ -205,7 +205,7 @@ export function createIntegrationsRouter() {
         });
       }
 
-      const { secretKey, apiKeyHash, ...sanitized } = updated;
+      const { secretKey: _secretKey, apiKeyHash: _apiKeyHash, ...sanitized } = updated;
       return res.status(200).json({
         success: true,
         integration: sanitized,

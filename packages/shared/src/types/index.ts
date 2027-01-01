@@ -455,6 +455,7 @@ export interface WebsiteAsset {
   verificationAttempts?: number;
   lastVerificationAttemptAt?: string;
   scanBlocked: boolean;
+  approvedEndpointPrefixes?: string[];
   health: WebsiteHealth;
   createdAt: string;
   updatedAt: string;
@@ -486,4 +487,63 @@ export interface Integration {
   health: IntegrationHealth;
   createdAt: string;
   updatedAt: string;
+}
+
+
+// --- Vulnerability Scans & Findings (Phase 8 - TASK-807, TASK-808) ---
+
+export interface AssessmentFindingEvidence {
+  findingId: string;
+  scanId: string;
+  orgId: string;
+  siteId: string;
+  ruleId: string;
+  vulnerabilityType: string;
+  title: string;
+  description: string;
+  remediation: string;
+  severity: Severity | 'INFORMATIONAL';
+  confidence: 'CONFIRMED' | 'HIGH' | 'MEDIUM' | 'LOW';
+  riskScore: number;
+  cvss: {
+    score: number;
+    severity: Severity | 'INFORMATIONAL';
+    vector: string;
+    rationale?: string;
+  };
+  targetUrl: string;
+  endpoint?: string;
+  curlReproduction: string;
+  requestExcerpt: string;
+  responseExcerpt: string;
+  observationDetails: Record<string, unknown>;
+  discoveredAt: string;
+  sha256Digest: string;
+  trustedEvidenceContext?: InternalTrustedEvidenceContext;
+  status?: 'OPEN' | 'IN_REMEDIATION' | 'RESOLVED' | 'FALSE_POSITIVE' | 'ACCEPTED_RISK';
+  justification?: string;
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
+export interface ScanJobRecord {
+  scanId: string;
+  orgId: string;
+  siteId: string;
+  targetDomain: string;
+  profile: 'PASSIVE_BASELINE' | 'STANDARD_ACTIVE' | 'FULL_AUDIT';
+  status: 'QUEUED' | 'RUNNING' | 'COMPLETED' | 'ABORTED' | 'FAILED';
+  currentStage: 'DISCOVERY' | 'CRAWL' | 'PASSIVE_EVALUATION' | 'ACTIVE_PROBING' | 'REPORT_GENERATION';
+  progressPercent: number;
+  findingsCount: number;
+  startedAt: string;
+  completedAt?: string;
+  durationSeconds?: number;
+  error?: string;
+  posture?: Record<string, unknown>;
+  metrics?: {
+    pagesCrawled: number;
+    requestsSent: number;
+    findingsCount: number;
+  };
 }

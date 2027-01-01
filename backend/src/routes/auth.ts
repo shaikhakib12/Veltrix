@@ -60,7 +60,7 @@ export function createAuthRouter(): Router {
         success: false,
         error: {
           code: 'REGISTRATION_FAILED',
-          message,
+          message: process.env.NODE_ENV === 'production' ? 'Registration failed' : message,
         },
       });
     }
@@ -123,7 +123,7 @@ export function createAuthRouter(): Router {
         success: false,
         error: {
           code: 'AUTHENTICATION_FAILED',
-          message,
+          message: process.env.NODE_ENV === 'production' ? 'Authentication failed' : message,
         },
       });
     }
@@ -205,7 +205,10 @@ export function createAuthRouter(): Router {
    */
   router.post('/demo-login', async (req: Request, res: Response) => {
     const hasCognito = Boolean(process.env.COGNITO_CLIENT_ID) && process.env.COGNITO_CLIENT_ID !== 'undefined';
-    const isDemoDisabled = process.env.DISABLE_DEMO_LOGIN === 'true' || (hasCognito && process.env.ENABLE_DEMO_LOGIN !== 'true');
+    const isProd = process.env.NODE_ENV === 'production';
+    const isDemoDisabled =
+      process.env.DISABLE_DEMO_LOGIN === 'true' ||
+      ((isProd || hasCognito) && process.env.ENABLE_DEMO_LOGIN !== 'true');
     if (isDemoDisabled) {
       res.status(404).json({
         success: false,
@@ -259,7 +262,9 @@ export function createAuthRouter(): Router {
         success: false,
         error: {
           code: 'DEMO_LOGIN_FAILED',
-          message: err instanceof Error ? err.message : 'Demo login failed',
+          message: process.env.NODE_ENV === 'production'
+            ? 'Demo login failed'
+            : (err instanceof Error ? err.message : 'Demo login failed'),
         },
       });
     }

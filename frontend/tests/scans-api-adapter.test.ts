@@ -82,7 +82,7 @@ describe('Scans, Findings, and Verification API Adapters (TASK-2)', () => {
     expect(result.status).toBe('RUNNING');
   });
 
-  it('fetchScans issues GET /scans and returns list', async () => {
+  it('fetchScans issues GET /scans and preserves pagination metadata', async () => {
     const mockFetch = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
       new Response(
         JSON.stringify({
@@ -99,19 +99,26 @@ describe('Scans, Findings, and Verification API Adapters (TASK-2)', () => {
               },
             ],
             total: 1,
+            nextCursor: 'cursor-page-2',
           },
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } }
       )
     );
 
-    const result = await endpoints.fetchScans({ siteId: 'site-123' });
+    const result = await endpoints.fetchScans({ siteId: 'site-123', status: 'COMPLETED', limit: 25 });
     expect(mockFetch).toHaveBeenCalled();
-    expect(result.length).toBe(1);
-    expect(result[0].scanId).toBe('scan-1');
+    const [url] = mockFetch.mock.calls[0];
+    expect(url).toContain('siteId=site-123');
+    expect(url).toContain('status=COMPLETED');
+    expect(url).toContain('limit=25');
+    expect(result.items.length).toBe(1);
+    expect(result.items[0].scanId).toBe('scan-1');
+    expect(result.nextCursor).toBe('cursor-page-2');
+    expect(result.total).toBe(1);
   });
 
-  it('fetchFindings issues GET /findings and returns items', async () => {
+  it('fetchFindings issues GET /findings and preserves pagination metadata', async () => {
     const mockFetch = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
       new Response(
         JSON.stringify({
@@ -127,16 +134,43 @@ describe('Scans, Findings, and Verification API Adapters (TASK-2)', () => {
               },
             ],
             total: 1,
+            nextCursor: 'findings-cursor-2',
           },
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } }
       )
     );
 
-    const result = await endpoints.fetchFindings();
+    const result = await endpoints.fetchFindings({ severity: 'CRITICAL', status: 'OPEN', limit: 20 });
     expect(mockFetch).toHaveBeenCalled();
-    expect(result.length).toBe(1);
-    expect(result[0].findingId).toBe('fnd-1');
+    const [url] = mockFetch.mock.calls[0];
+    expect(url).toContain('severity=CRITICAL');
+    expect(url).toContain('status=OPEN');
+    expect(url).toContain('limit=20');
+    expect(result.items.length).toBe(1);
+    expect(result.items[0].findingId).toBe('fnd-1');
+    expect(result.nextCursor).toBe('findings-cursor-2');
+    expect(result.total).toBe(1);
+  });
+
+  it('updateFindingStatus issues PATCH /findings/:findingId', async () => {
+    const mockFetch = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          success: true,
+          data: { findingId: 'fnd-1', status: 'RESOLVED' },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+
+    const updated = await endpoints.updateFindingStatus('fnd-1', { status: 'RESOLVED' });
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    const [url, init] = mockFetch.mock.calls[0];
+    expect(url).toContain('/findings/fnd-1');
+    expect(init?.method).toBe('PATCH');
+    expect(JSON.parse(init?.body as string)).toEqual({ status: 'RESOLVED' });
+    expect(updated.status).toBe('RESOLVED');
   });
 
   it('fetchWebsiteTimeline issues GET /websites/:siteId/timeline', async () => {

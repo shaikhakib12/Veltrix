@@ -13,6 +13,8 @@ import type {
   AuditState,
   WebsiteAsset,
   Integration,
+  ScanJobRecord,
+  AssessmentFindingEvidence,
 } from '@veltrix/shared';
 import type { StorageInterface, EventQueryOptions } from './storage-interface.js';
 import { signCursor, verifyCursor, computeFilterHash } from '../utils/cursor.js';
@@ -36,6 +38,8 @@ export class MemoryStore implements StorageInterface {
   private integrationsByOrg: Map<string, Map<string, Integration>> = new Map();
   private integrationsByApiKeyHash: Map<string, Integration> = new Map();
   private domainOwnership: Map<string, string> = new Map();
+  private scansByOrg: Map<string, Map<string, ScanJobRecord>> = new Map();
+  private findingsByOrg: Map<string, Map<string, AssessmentFindingEvidence>> = new Map();
 
 
   private static readonly GENESIS_HASH = '0'.repeat(64);
@@ -142,7 +146,7 @@ export class MemoryStore implements StorageInterface {
       try {
         const verified = verifyCursor(options.cursor, orgId, options);
         startIndex = verified.offset ?? 0;
-      } catch (err: unknown) {
+      } catch {
         throw new Error('INVALID_CURSOR');
       }
     }
@@ -813,6 +817,217 @@ export class MemoryStore implements StorageInterface {
     return orgIntegrations.delete(integrationId);
   }
 
+  // --- Vulnerability Scans & Findings (Phase 8 - TASK-807, TASK-808) ---
+
+  async saveScan(scan: ScanJobRecord): Promise<ScanJobRecord> {
+    let orgScans = this.scansByOrg.get(scan.orgId);
+    if (!orgScans) {
+      orgScans = new Map();
+      this.scansByOrg.set(scan.orgId, orgScans);
+    }
+    const copy: ScanJobRecord = { ...scan };
+    orgScans.set(scan.scanId, copy);
+    return { ...copy };
+  }
+
+  async getScanById(orgId: string, scanId: string): Promise<ScanJobRecord | null> {
+    const orgScans = this.scansByOrg.get(orgId);
+    if (!orgScans) return null;
+    const scan = orgScans.get(scanId);
+    return scan ? { ...scan } : null;
+  }
+
+  async listScans(
+    orgId: string,
+    options?: { siteId?: string; status?: string; limit?: number; cursor?: string }
+  ): Promise<{ items: ScanJobRecord[]; nextCursor?: string; total: number }> {
+    if (!orgId) {
+      throw new Error('orgId is required');
+    }
+
+    let offset = 0;
+    if (options?.cursor) {
+      const verified = verifyCursor(options.cursor, orgId, options as any);
+      if (typeof verified.offset === 'number') {
+        offset = verified.offset;
+      }
+    }
+
+    const orgScans = this.scansByOrg.get(orgId);
+    if (!orgScans) return { items: [], total: 0 };
+
+    let items = Array.from(orgScans.values());
+    if (options?.siteId) {
+      items = items.filter((s) => s.siteId === options.siteId);
+    }
+    if (options?.status) {
+      items = items.filter((s) => s.status.toLowerCase() === options.status!.toLowerCase());
+    }
+
+    // Sort descending by startedAt
+    items.sort((a, b) => new Date(b.startedAt).getTime() - new Date(a.startedAt).getTime());
+
+    const totalMatching = items.length;
+
+    const requestedLimit = Math.max(1, Math.min(options?.limit ?? 50, 100));
+    const paged = items.slice(offset, offset + requestedLimit);
+    const nextOffset = offset + paged.length;
+
+    const filterHash = computeFilterHash(options as any);
+    const nextCursor = nextOffset < totalMatching
+      ? signCursor({
+          orgId,
+          filterHash,
+          offset: nextOffset,
+        })
+      : undefined;
+
+    return {
+      items: paged.map((s) => ({ ...s })),
+      nextCursor,
+      total: totalMatching,
+    };
+  }
+
+  async updateScan(
+    orgId: string,
+    scanId: string,
+    updates: Partial<ScanJobRecord>
+  ): Promise<ScanJobRecord | null> {
+    const existing = await this.getScanById(orgId, scanId);
+    if (!existing) return null;
+
+    const merged: ScanJobRecord = {
+      ...existing,
+      ...updates,
+      scanId: existing.scanId,
+      orgId: existing.orgId,
+    };
+
+    return this.saveScan(merged);
+  }
+
+  async saveFinding(finding: AssessmentFindingEvidence): Promise<AssessmentFindingEvidence> {
+    let orgFindings = this.findingsByOrg.get(finding.orgId);
+    if (!orgFindings) {
+      orgFindings = new Map();
+      this.findingsByOrg.set(finding.orgId, orgFindings);
+    }
+    const copy: AssessmentFindingEvidence = { ...finding };
+    orgFindings.set(finding.findingId, copy);
+    return { ...copy };
+  }
+
+  async getFindingById(orgId: string, findingId: string): Promise<AssessmentFindingEvidence | null> {
+    const orgFindings = this.findingsByOrg.get(orgId);
+    if (!orgFindings) return null;
+    const finding = orgFindings.get(findingId);
+    return finding ? { ...finding } : null;
+  }
+
+  async listFindings(
+    orgId: string,
+    options?: {
+      siteId?: string;
+      scanId?: string;
+      severity?: string;
+      status?: string;
+      confidence?: string;
+      limit?: number;
+      cursor?: string;
+    }
+  ): Promise<{ items: AssessmentFindingEvidence[]; nextCursor?: string; total: number }> {
+    if (!orgId) {
+      throw new Error('orgId is required');
+    }
+
+    let offset = 0;
+    if (options?.cursor) {
+      const verified = verifyCursor(options.cursor, orgId, options as any);
+      if (typeof verified.offset === 'number') {
+        offset = verified.offset;
+      }
+    }
+
+    const orgFindings = this.findingsByOrg.get(orgId);
+    if (!orgFindings) return { items: [], total: 0 };
+
+    let items = Array.from(orgFindings.values());
+    if (options?.siteId) {
+      items = items.filter((f) => f.siteId === options.siteId);
+    }
+    if (options?.scanId) {
+      items = items.filter((f) => f.scanId === options.scanId);
+    }
+    if (options?.severity && options.severity !== 'ALL') {
+      items = items.filter((f) => f.severity.toLowerCase() === options.severity!.toLowerCase());
+    }
+    if (options?.status) {
+      items = items.filter((f) => (f.status || 'OPEN').toLowerCase() === options.status!.toLowerCase());
+    }
+    if (options?.confidence) {
+      items = items.filter((f) => f.confidence.toLowerCase() === options.confidence!.toLowerCase());
+    }
+
+    // Sort descending by discoveredAt
+    items.sort((a, b) => new Date(b.discoveredAt).getTime() - new Date(a.discoveredAt).getTime());
+
+    const totalMatching = items.length;
+
+    const requestedLimit = Math.max(1, Math.min(options?.limit ?? 50, 100));
+    const paged = items.slice(offset, offset + requestedLimit);
+    const nextOffset = offset + paged.length;
+
+    const filterHash = computeFilterHash(options as any);
+    const nextCursor = nextOffset < totalMatching
+      ? signCursor({
+          orgId,
+          filterHash,
+          offset: nextOffset,
+        })
+      : undefined;
+
+    return {
+      items: paged.map((f) => ({ ...f })),
+      nextCursor,
+      total: totalMatching,
+    };
+  }
+
+  async updateFinding(
+    orgId: string,
+    findingId: string,
+    updates: Partial<AssessmentFindingEvidence>,
+    options?: { expectedUpdatedAt?: string }
+  ): Promise<AssessmentFindingEvidence | null> {
+    const existing = await this.getFindingById(orgId, findingId);
+    if (!existing) return null;
+
+    if (
+      options?.expectedUpdatedAt !== undefined &&
+      existing.updatedAt !== options.expectedUpdatedAt
+    ) {
+      const conflict = new Error(
+        `CONCURRENT_UPDATE_CONFLICT: Finding '${findingId}' was modified by another request.`
+      );
+      (conflict as any).name = 'ConditionalCheckFailedException';
+      (conflict as any).code = 'CONCURRENT_UPDATE_CONFLICT';
+      throw conflict;
+    }
+
+    const merged: AssessmentFindingEvidence = {
+      ...existing,
+      ...updates,
+      findingId: existing.findingId,
+      orgId: existing.orgId,
+      siteId: existing.siteId,
+      scanId: existing.scanId,
+      updatedAt: new Date().toISOString(),
+    };
+
+    return this.saveFinding(merged);
+  }
+
   async clearAll(): Promise<void> {
     this.eventsByOrg.clear();
     this.detectionsByOrg.clear();
@@ -829,5 +1044,7 @@ export class MemoryStore implements StorageInterface {
     this.integrationsByOrg.clear();
     this.integrationsByApiKeyHash.clear();
     this.domainOwnership.clear();
+    this.scansByOrg.clear();
+    this.findingsByOrg.clear();
   }
 }

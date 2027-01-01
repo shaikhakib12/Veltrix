@@ -417,6 +417,7 @@ export async function createAuthoritativeScanScopeContext(
     excludedPaths: cleanExcludedPaths as string[],
     allowedPorts: cleanAllowedPorts as number[] | undefined,
     allowedMethods: cleanAllowedMethods as string[],
+    allowedEndpointPrefixes: asset.approvedEndpointPrefixes,
   });
 
   TRUSTED_CONTEXT_REGISTRY.add(context);

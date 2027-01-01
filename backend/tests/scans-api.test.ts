@@ -7,6 +7,7 @@ import { resetAuthProviderForTesting } from '../src/auth/index.js';
 import { MemoryStore } from '../src/storage/memory-store.js';
 import { resetStorageForTesting } from '../src/storage/index.js';
 import type { WebsiteAsset } from '@veltrix/shared';
+import { ScanOrchestrator } from '../src/scanner/orchestration/scan-orchestrator.js';
 
 describe('Scans & Findings REST API Router (TASK-1)', () => {
   let app: ReturnType<typeof createApp>;
@@ -105,6 +106,19 @@ describe('Scans & Findings REST API Router (TASK-1)', () => {
   });
 
   it('lists scans and allows aborting a running scan', async () => {
+    const orchestrator = ScanOrchestrator.getOrCreateInstance(memoryStore);
+    orchestrator.setCrawlerFactoryForTesting((opts) => ({
+      async crawl(_url: string) {
+        return new Promise<never>((_, reject) => {
+          opts.signal?.addEventListener('abort', () => {
+            const err = new Error('Crawl operation aborted by signal');
+            (err as any).name = 'AbortError';
+            reject(err);
+          });
+        });
+      },
+    }));
+
     const verifiedSite: WebsiteAsset = {
       siteId: 'site-verified-02',
       orgId: orgA,
@@ -148,6 +162,51 @@ describe('Scans & Findings REST API Router (TASK-1)', () => {
     expect(abortRes.status).toBe(200);
     expect(abortRes.body.success).toBe(true);
     expect(abortRes.body.data.status).toBe('ABORTED');
+
+    orchestrator.setCrawlerFactoryForTesting(undefined);
+  });
+
+  it('rejects aborting an already terminated scan with 409 SCAN_ALREADY_TERMINATED', async () => {
+    const verifiedSite: WebsiteAsset = {
+      siteId: 'site-verified-term',
+      orgId: orgA,
+      name: 'Terminal Scan Site',
+      primaryDomain: 'terminal.example.com',
+      approvedSubdomains: [],
+      environment: 'PRODUCTION',
+      status: 'VERIFIED',
+      riskTier: 'LOW',
+      tags: [],
+      scanBlocked: false,
+      expiresAt: new Date(Date.now() + 1000 * 60 * 60 * 24 * 30).toISOString(),
+      health: { telemetryStatus: 'ACTIVE', eventsPerMinute: 1 },
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    await memoryStore.saveWebsite(verifiedSite);
+
+    const terminatedScan: any = {
+      scanId: 'scan-terminated-001',
+      orgId: orgA,
+      siteId: 'site-verified-term',
+      targetDomain: 'terminal.example.com',
+      profile: 'PASSIVE_BASELINE',
+      status: 'COMPLETED',
+      currentStage: 'REPORT_GENERATION',
+      progressPercent: 100,
+      findingsCount: 0,
+      startedAt: new Date().toISOString(),
+      completedAt: new Date().toISOString(),
+    };
+    await memoryStore.saveScan(terminatedScan);
+
+    const res = await request(app)
+      .post(`/api/v1/scans/${terminatedScan.scanId}/abort`)
+      .set('Authorization', `Bearer ${adminTokenOrgA}`);
+
+    expect(res.status).toBe(409);
+    expect(res.body.success).toBe(false);
+    expect(res.body.error.code).toBe('SCAN_ALREADY_TERMINATED');
   });
 
   it('lists vulnerability findings with Phase 8 evidence fields', async () => {

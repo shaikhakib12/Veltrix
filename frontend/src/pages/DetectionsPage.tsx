@@ -164,7 +164,7 @@ export function DetectionsPage() {
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['detections'] }),
   });
 
-  const items = detections.data?.data.items || [];
+  const items = useMemo(() => detections.data?.data.items || [], [detections.data?.data.items]);
 
   const stats = useMemo(() => {
     const critical = items.filter((item) => item.severity === 'CRITICAL').length;

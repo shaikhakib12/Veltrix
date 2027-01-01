@@ -5,13 +5,14 @@ on:
     branches:
       - main
       - 'feature/**'
+      - 'fix/**'
   pull_request:
     branches:
       - main
 
 jobs:
   validate-and-test:
-    name: Build, Typecheck & Test
+    name: Build, Typecheck, Security & Test
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -45,6 +46,9 @@ jobs:
       - name: Build All Packages
         run: npm run build
 
+      - name: Dependency Vulnerability Audit (Critical Gate)
+        run: npm audit --omit=dev --audit-level=critical
+
       - name: Verify Production Artifact Exclusion
         run: |
           test_files=$(find backend/dist -type f \( -iname "*test*" -o -iname "*.spec.*" \))
@@ -54,3 +58,22 @@ jobs:
             exit 1
           fi
           echo "Production artifact exclusion verified: 0 test files in backend/dist."
+
+      - name: Static Audit Supabase SQL Migrations
+        run: node scripts/verify-supabase-migrations.mjs
+
+      - name: Lint Supabase Migrations (if Supabase CLI installed)
+        run: |
+          if command -v supabase >/dev/null 2>&1; then
+            supabase db lint --local
+          else
+            echo "::warning::Supabase CLI not installed on runner; skipping live supabase db lint."
+          fi
+
+      - name: Validate AWS SAM Template (if SAM CLI installed)
+        run: |
+          if command -v sam >/dev/null 2>&1; then
+            sam validate --lint --template-file infrastructure/template.yaml
+          else
+            echo "::warning::SAM CLI not installed on runner; skipping sam validate."
+          fi

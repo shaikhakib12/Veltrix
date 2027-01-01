@@ -6,8 +6,10 @@ export interface JwtSignOptions {
   expiresInSeconds?: number;
 }
 
+const DEV_FALLBACK_JWT_SECRET = 'veltrix-development-jwt-secret-replace-in-production-vault';
+
 export class JwtService {
-  private secret: string;
+  private readonly explicitSecret?: string;
   // Store SHA-256 hashes of revoked tokens for memory efficiency
   private revokedTokenHashes: Set<string> = new Set();
   private readonly defaultIssuer = 'veltrix-auth';
@@ -15,10 +17,36 @@ export class JwtService {
   private readonly allowedAlgorithms: jwt.Algorithm[] = ['HS256'];
 
   constructor(secret?: string) {
-    this.secret =
-      secret ||
-      process.env.JWT_SECRET ||
-      'veltrix-development-jwt-secret-replace-in-production-vault';
+    this.explicitSecret = secret;
+  }
+
+  private getSecret(): string {
+    if (this.explicitSecret) {
+      if (process.env.NODE_ENV === 'production' && this.explicitSecret.trim().length < 32) {
+        throw new Error(
+          'PRODUCTION_CONFIG_ERROR: JWT signing secret must be at least 32 characters in production.'
+        );
+      }
+      return this.explicitSecret;
+    }
+
+    const configured = process.env.JWT_SECRET?.trim();
+    if (configured) {
+      if (process.env.NODE_ENV === 'production' && configured.length < 32) {
+        throw new Error(
+          'PRODUCTION_CONFIG_ERROR: JWT_SECRET must be at least 32 characters in production.'
+        );
+      }
+      return configured;
+    }
+
+    if (process.env.NODE_ENV === 'production') {
+      throw new Error(
+        'PRODUCTION_CONFIG_ERROR: JWT_SECRET must be configured with at least 32 characters in production.'
+      );
+    }
+
+    return DEV_FALLBACK_JWT_SECRET;
   }
 
   private hashToken(token: string): string {
@@ -45,7 +73,7 @@ export class JwtService {
       orgId: user.orgId,
     };
 
-    return jwt.sign(payload, this.secret, {
+    return jwt.sign(payload, this.getSecret(), {
       algorithm: 'HS256',
       expiresIn,
       issuer: this.defaultIssuer,
@@ -64,10 +92,12 @@ export class JwtService {
       userId: user.userId,
       orgId: user.orgId,
       tokenType: 'refresh',
-      familyId: options?.familyId || `fam-${createHash('sha256').update(String(Date.now()) + Math.random()).digest('hex').slice(0, 16)}`,
+      familyId:
+        options?.familyId ||
+        `fam-${createHash('sha256').update(String(Date.now()) + Math.random()).digest('hex').slice(0, 16)}`,
     };
 
-    return jwt.sign(payload, this.secret, {
+    return jwt.sign(payload, this.getSecret(), {
       algorithm: 'HS256',
       expiresIn,
       issuer: this.defaultIssuer,
@@ -81,7 +111,7 @@ export class JwtService {
     }
 
     try {
-      const decoded = jwt.verify(token, this.secret, {
+      const decoded = jwt.verify(token, this.getSecret(), {
         algorithms: this.allowedAlgorithms,
         issuer: this.defaultIssuer,
         audience: this.defaultAudience,
@@ -107,7 +137,7 @@ export class JwtService {
     }
 
     try {
-      const decoded = jwt.verify(token, this.secret, {
+      const decoded = jwt.verify(token, this.getSecret(), {
         algorithms: this.allowedAlgorithms,
         issuer: this.defaultIssuer,
         audience: this.defaultAudience,

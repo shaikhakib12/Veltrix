@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../features/auth/AuthProvider';
+import { seedDemoData } from '../lib/api/endpoints';
 import { Card, Badge, Button } from '../components/ui/primitives';
 
 type SettingsTab = 'ORGANIZATION' | 'RBAC_TEAM' | 'DEMO_CONTROLLER';
@@ -78,46 +79,51 @@ export function SettingsPage({ initialTab = 'ORGANIZATION' }: { initialTab?: Set
   const currentRole = user?.role || 'READ_ONLY_VIEWER';
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
 
-  // Governance state
+  // Governance preview state (server-side org governance persistence is not yet implemented)
   const [orgName, setOrgName] = useState('CyberDefend Global Enterprise');
   const [retentionDays, setRetentionDays] = useState('90');
-  const [webhookUrl, setWebhookUrl] = useState('https://hooks.slack.com/services/T00/B00/VELTRIX');
+  const [webhookUrl, setWebhookUrl] = useState('');
   const [savedSettings, setSavedSettings] = useState(false);
 
-  // Demo state
-  const [generatingDemo, setGeneratingDemo] = useState(false);
-  const [demoMessage, setDemoMessage] = useState<string | null>(null);
-  const [resettingDemo, setResettingDemo] = useState(false);
+  // Demo state (backed by real POST /api/v1/demo/seed)
+  const [seedingDemo, setSeedingDemo] = useState(false);
+  const [demoMessage, setDemoMessage] = useState<{ tone: 'success' | 'error'; text: string } | null>(null);
+  const [personaError, setPersonaError] = useState<string | null>(null);
 
   const handleSaveGovernance = (e: React.FormEvent) => {
     e.preventDefault();
     setSavedSettings(true);
-    setTimeout(() => setSavedSettings(false), 2500);
+    setTimeout(() => setSavedSettings(false), 3000);
   };
 
-  const handleGenerateScenario = async (scenarioName: string) => {
-    setGeneratingDemo(true);
+  const handleSeedDemoDataset = async () => {
+    setSeedingDemo(true);
     setDemoMessage(null);
     try {
-      await fetch('/api/v1/demo/generate', { method: 'POST' });
-    } catch {
-      // Demo fallback
+      const result = await seedDemoData();
+      const d = result.data;
+      setDemoMessage({
+        tone: 'success',
+        text: d.alreadySeeded
+          ? `Demo dataset already present (${d.sites} sites, ${d.incidents} incidents).`
+          : `Seeded ${d.sites} sites, ${d.events ?? 0} events, ${d.detections ?? 0} detections, and ${d.incidents} incidents.`,
+      });
+    } catch (err: unknown) {
+      setDemoMessage({
+        tone: 'error',
+        text: err instanceof Error ? err.message : 'Demo seeding is unavailable in this environment.',
+      });
     } finally {
-      setGeneratingDemo(false);
-      setDemoMessage(`Successfully injected "${scenarioName}" attack telemetry into ingestion stream!`);
+      setSeedingDemo(false);
     }
   };
 
-  const handleResetDemo = async () => {
-    setResettingDemo(true);
-    setDemoMessage(null);
+  const handleSwitchPersona = async (role: 'ORG_ADMIN' | 'SECURITY_ANALYST' | 'READ_ONLY_VIEWER') => {
+    setPersonaError(null);
     try {
-      await fetch('/api/v1/demo/reset', { method: 'POST' });
-    } catch {
-      // Demo fallback
-    } finally {
-      setResettingDemo(false);
-      setDemoMessage('Synthetic demo telemetry reset to clean baseline successfully.');
+      await demoLogin(role);
+    } catch (err: unknown) {
+      setPersonaError(err instanceof Error ? err.message : 'Demo persona switching is unavailable.');
     }
   };
 
@@ -240,16 +246,18 @@ export function SettingsPage({ initialTab = 'ORGANIZATION' }: { initialTab?: Set
                 />
               </div>
 
-              <div className="flex items-center justify-between pt-3 border-t border-slate-800">
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-800">
                 {savedSettings ? (
-                  <span className="text-emerald-400 font-semibold flex items-center gap-1 text-xs">
-                    <Check className="h-4 w-4" /> Governance settings saved!
+                  <span className="text-amber-300 font-semibold flex items-center gap-1 text-xs">
+                    <Check className="h-4 w-4" /> Preview updated locally (backend persistence pending)
                   </span>
                 ) : (
-                  <span />
+                  <span className="text-[11px] text-slate-500">
+                    Local preview only — organization governance API persistence is not yet enabled.
+                  </span>
                 )}
                 <Button variant="primary" size="sm" icon={Save} type="submit">
-                  Save Governance Policies
+                  Apply Local Preview
                 </Button>
               </div>
             </form>
@@ -284,37 +292,35 @@ export function SettingsPage({ initialTab = 'ORGANIZATION' }: { initialTab?: Set
                 </div>
               </div>
 
-              {/* Demo Persona Switcher */}
-              <div className="border-t border-slate-800 pt-3">
-                <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-2">
+              {/* Demo Persona Switcher (dev/eval roles supported by POST /api/v1/auth/demo-login) */}
+              <div className="border-t border-slate-800 pt-3 space-y-2">
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                   Switch Demo Role Persona
                 </div>
-                <div className="grid grid-cols-2 gap-2">
+                {personaError && (
+                  <div className="text-[11px] text-rose-300 bg-rose-950/40 border border-rose-500/30 rounded px-2 py-1">
+                    {personaError}
+                  </div>
+                )}
+                <div className="grid grid-cols-1 gap-2">
                   <Button
                     variant={currentRole === 'ORG_ADMIN' ? 'primary' : 'secondary'}
                     size="sm"
-                    onClick={() => demoLogin('ORG_ADMIN')}
+                    onClick={() => handleSwitchPersona('ORG_ADMIN')}
                   >
                     ORG_ADMIN
                   </Button>
                   <Button
                     variant={currentRole === 'SECURITY_ANALYST' ? 'primary' : 'secondary'}
                     size="sm"
-                    onClick={() => demoLogin('SECURITY_ANALYST')}
+                    onClick={() => handleSwitchPersona('SECURITY_ANALYST')}
                   >
                     SECURITY_ANALYST
                   </Button>
                   <Button
-                    variant={currentRole === 'AUDITOR' ? 'primary' : 'secondary'}
-                    size="sm"
-                    onClick={() => demoLogin('AUDITOR')}
-                  >
-                    AUDITOR
-                  </Button>
-                  <Button
                     variant={currentRole === 'READ_ONLY_VIEWER' ? 'primary' : 'secondary'}
                     size="sm"
-                    onClick={() => demoLogin('READ_ONLY_VIEWER')}
+                    onClick={() => handleSwitchPersona('READ_ONLY_VIEWER')}
                   >
                     READ_ONLY_VIEWER
                   </Button>
@@ -431,63 +437,64 @@ export function SettingsPage({ initialTab = 'ORGANIZATION' }: { initialTab?: Set
                 variant="secondary"
                 size="sm"
                 icon={RotateCcw}
-                onClick={handleResetDemo}
-                disabled={resettingDemo}
+                disabled
+                title="Demo reset endpoint is not implemented on the backend"
               >
-                {resettingDemo ? 'Resetting...' : 'Reset Demo Telemetry'}
+                Reset (Not Implemented)
               </Button>
             </div>
 
             {demoMessage && (
-              <div className="flex items-center gap-2 rounded-lg bg-emerald-500/10 border border-emerald-500/30 p-3 text-xs text-emerald-300">
+              <div
+                className={`flex items-center gap-2 rounded-lg p-3 text-xs border ${
+                  demoMessage.tone === 'success'
+                    ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                    : 'bg-rose-500/10 border-rose-500/30 text-rose-300'
+                }`}
+              >
                 <CheckCircle2 className="h-4 w-4 shrink-0" />
-                <span>{demoMessage}</span>
+                <span>{demoMessage.text}</span>
               </div>
             )}
 
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-2">
-              {[
-                {
-                  id: 'sqli',
-                  title: 'Multi-Stage SQLi & Lateral Movement',
-                  desc: 'Injects union-select payloads, database syntax errors, and privilege escalation attempts against /api/v1/auth/login.',
-                  severity: 'CRITICAL',
-                },
-                {
-                  id: 'brute',
-                  title: 'High-Velocity Credential Stuffing',
-                  desc: 'Dispatches 100+ distributed failed logins from Tor exit nodes to trigger behavioral rate limiting & correlation.',
-                  severity: 'HIGH',
-                },
-                {
-                  id: 'ssrf',
-                  title: 'Cloud SSRF & Metadata Exfiltration',
-                  desc: 'Simulates webhook callback probes attempting to harvest AWS IMDSv1 credentials from 169.254.169.254.',
-                  severity: 'HIGH',
-                },
-              ].map((scen) => (
-                <Card key={scen.id} className="p-4 space-y-3 flex flex-col justify-between">
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between">
-                      <span className="font-bold text-white text-xs">{scen.title}</span>
-                      <Badge tone={scen.severity === 'CRITICAL' ? 'critical' : 'medium'}>
-                        {scen.severity}
-                      </Badge>
-                    </div>
-                    <p className="text-xs text-slate-400 leading-relaxed">{scen.desc}</p>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
+              <Card className="p-4 space-y-3 flex flex-col justify-between">
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-white text-xs">Seed Evaluation Dataset</span>
+                    <Badge tone="info">API-BACKED</Badge>
                   </div>
+                  <p className="text-xs text-slate-400 leading-relaxed">
+                    Calls <code className="font-mono text-cyan-300">POST /api/v1/demo/seed</code> to populate verified demo assets, simulated SQLi/XSS/LFI attack telemetry, correlated incidents, and audit ledger entries (requires ORG_ADMIN or SUPER_ADMIN in non-production/enabled environments).
+                  </p>
+                </div>
 
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    icon={Play}
-                    onClick={() => handleGenerateScenario(scen.title)}
-                    disabled={generatingDemo}
-                  >
-                    {generatingDemo ? 'Injecting...' : 'Inject Attack Scenario'}
-                  </Button>
-                </Card>
-              ))}
+                <Button
+                  variant="primary"
+                  size="sm"
+                  icon={Play}
+                  onClick={handleSeedDemoDataset}
+                  disabled={seedingDemo}
+                >
+                  {seedingDemo ? 'Seeding...' : 'Seed Demo Dataset'}
+                </Button>
+              </Card>
+
+              <Card className="p-4 space-y-3 flex flex-col justify-between">
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-white text-xs">Custom Attack Injection &amp; Reset</span>
+                    <Badge tone="medium">NOT AVAILABLE</Badge>
+                  </div>
+                  <p className="text-xs text-slate-400 leading-relaxed">
+                    Per-scenario injection and remote telemetry reset endpoints (<code className="font-mono">/api/v1/demo/generate</code>, <code className="font-mono">/api/v1/demo/reset</code>) are not implemented. Restart the backend in memory mode to clear local evaluation state.
+                  </p>
+                </div>
+
+                <Button variant="secondary" size="sm" disabled>
+                  Unavailable
+                </Button>
+              </Card>
             </div>
           </Card>
         </div>
