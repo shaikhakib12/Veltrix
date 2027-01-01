@@ -63,6 +63,52 @@ export async function seedDemoData() {
   return apiRequest<ApiResponse<DemoSeedResult>>('/demo/seed', { method: 'POST' });
 }
 
+// --- Organization Team / User Management (Supabase Auth Admin) ---------------
+
+export interface OrgMemberSummary {
+  userId: string;
+  email: string;
+  username: string;
+  role: 'SUPER_ADMIN' | 'ORG_ADMIN' | 'SECURITY_ANALYST' | 'READ_ONLY_VIEWER' | 'AUDITOR';
+  status: 'ACTIVE' | 'INVITED' | 'SUSPENDED';
+  createdAt: string;
+  lastSignInAt?: string | null;
+}
+
+export async function fetchOrgUsers() {
+  return apiRequest<ApiResponse<{ items: OrgMemberSummary[]; total: number; orgId: string }>>(
+    '/users'
+  );
+}
+
+export async function createOrgUser(payload: {
+  email: string;
+  password: string;
+  username?: string;
+  role: 'ORG_ADMIN' | 'SECURITY_ANALYST' | 'READ_ONLY_VIEWER' | 'SUPER_ADMIN';
+}) {
+  return apiRequest<ApiResponse<OrgMemberSummary>>('/users', {
+    method: 'POST',
+    body: payload,
+  });
+}
+
+export async function updateOrgUser(
+  userId: string,
+  payload: {
+    role?: 'ORG_ADMIN' | 'SECURITY_ANALYST' | 'READ_ONLY_VIEWER' | 'SUPER_ADMIN' | 'AUDITOR';
+    status?: 'ACTIVE' | 'SUSPENDED';
+  }
+) {
+  return apiRequest<ApiResponse<{ userId: string; role: string; status: string }>>(
+    `/users/${encodeURIComponent(userId)}`,
+    {
+      method: 'PATCH',
+      body: payload,
+    }
+  );
+}
+
 // --- Security events --------------------------------------------------------
 
 export interface EventQuery {

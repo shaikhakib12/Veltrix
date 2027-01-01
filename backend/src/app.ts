@@ -16,6 +16,7 @@ import { createAuditRouter } from './routes/audit.js';
 import { createResponseRouter } from './routes/response.js';
 import { createScansRouter } from './routes/scans.js';
 import { createFindingsRouter } from './routes/findings.js';
+import { createUsersRouter } from './routes/users.js';
 import { authenticate } from './middleware/auth.js';
 import { enforceTenantIsolation } from './middleware/tenant.js';
 import { requireRole } from './middleware/rbac.js';
@@ -228,6 +229,9 @@ export function createApp() {
   // Authorized Vulnerability Scans & Findings (Phase 8)
   app.use('/api/v1/scans', createScansRouter());
   app.use('/api/v1/findings', createFindingsRouter());
+
+  // Organization Team & User Provisioning (ORG_ADMIN / SUPER_ADMIN, Supabase Auth)
+  app.use('/api/v1/users', createUsersRouter());
 
   // Development-only deterministic demo dataset
   app.use('/api/v1/demo', createDemoRouter());
