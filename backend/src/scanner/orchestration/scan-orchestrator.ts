@@ -21,7 +21,7 @@ import type { StorageInterface } from '../../storage/storage-interface.js';
 import { DomainOwnershipVerifier } from '../verification/verifier.js';
 import { createAuthoritativeScanScopeContext } from '../transport/context-authority.js';
 import { SafeHttpClient } from '../transport/safe-http-client.js';
-import { ActiveSocketRegistry } from '../transport/active-socket-registry.js';
+import { defaultActiveSocketRegistry } from '../transport/active-socket-registry.js';
 import { BoundedCrawler } from '../crawler/crawler.js';
 import type { CrawlResult } from '../crawler/types.js';
 import { PassiveAnalyzer } from '../analyzers/passive-analyzer.js';
@@ -398,7 +398,7 @@ export class ScanOrchestrator {
     const { orgId, scanId, siteId, profile } = scanRecord;
 
     const abortController = new AbortController();
-    const socketRegistry = new ActiveSocketRegistry();
+    const socketRegistry = defaultActiveSocketRegistry;
     const unregisterAbort = this.abortCoordinator.registerScan(
       orgId,
       scanId,
@@ -418,8 +418,8 @@ export class ScanOrchestrator {
 
       // Pass token bucket rate limiter directly to SafeHttpClient
       // This enforces rate limiting on EVERY individual outbound request and hop
+      // Use the singleton defaultActiveSocketRegistry so SafeHttpClient's production guard passes
       const httpClient = new SafeHttpClient({
-        socketRegistry,
         rateLimiter,
       });
 
