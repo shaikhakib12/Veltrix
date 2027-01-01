@@ -6,6 +6,12 @@ const USER_KEY = 'veltrix.user';
 
 type SessionListener = () => void;
 const listeners = new Set<SessionListener>();
+let sessionVersion = 0;
+
+// Token rotation keeps the current session. Sign-in and sign-out replace it.
+export function getSessionVersion(): number {
+  return sessionVersion;
+}
 
 let memoryAccessToken: string | null = null;
 let memoryRefreshToken: string | null = null;
@@ -48,6 +54,7 @@ export function getStoredUser(): AuthUser | null {
 }
 
 export function setSession(session: AuthSession): void {
+  sessionVersion++;
   memoryAccessToken = session.tokens.accessToken;
   memoryRefreshToken = session.tokens.refreshToken || null;
   memoryUser = session.user;
@@ -57,6 +64,8 @@ export function setSession(session: AuthSession): void {
     storage?.setItem(ACCESS_TOKEN_KEY, session.tokens.accessToken);
     if (session.tokens.refreshToken) {
       storage?.setItem(REFRESH_TOKEN_KEY, session.tokens.refreshToken);
+    } else {
+      storage?.removeItem(REFRESH_TOKEN_KEY);
     }
     storage?.setItem(USER_KEY, JSON.stringify(session.user));
   } catch {
@@ -80,6 +89,7 @@ export function updateTokens(accessToken: string, refreshToken?: string): void {
 }
 
 export function clearSession(): void {
+  sessionVersion++;
   memoryAccessToken = null;
   memoryRefreshToken = null;
   memoryUser = null;

@@ -9,6 +9,10 @@ export class RingBuffer {
   private lastWarningTimestamp = 0;
 
   constructor(maxItems = 500, maxBytes = 5 * 1024 * 1024) {
+    if (!Number.isSafeInteger(maxItems) || maxItems < 1 ||
+        !Number.isSafeInteger(maxBytes) || maxBytes < 1) {
+      throw new RangeError('Buffer limits must be positive integers');
+    }
     this.maxItems = maxItems;
     this.maxBytes = maxBytes;
   }

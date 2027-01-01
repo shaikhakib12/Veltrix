@@ -33,6 +33,8 @@ describe('ScansPage Component (TASK-4)', () => {
             currentStage: 'REPORT_GENERATION',
             progressPercent: 100,
             findingsCount: 4,
+            durationSeconds: 18,
+            metrics: { pagesCrawled: 7, requestsSent: 12, findingsCount: 4, activeProbingSkipped: 'EMPTY_OR_ABSENT_ALLOWLIST' },
             startedAt: new Date().toISOString(),
           },
         ],
@@ -71,5 +73,9 @@ describe('ScansPage Component (TASK-4)', () => {
     expect(html).toContain('Non-Destructive Active Probes');
     expect(html).toContain('STANDARD_ACTIVE');
     expect(html).toContain('Launch Scan');
+    expect(html).toContain('Active checks skipped · No approved paths for this site');
+    expect(html).toContain('Pages crawled · 7');
+    expect(html).toContain('Requests sent · 12');
+    expect(html).toContain('Duration · 18s');
   });
 });

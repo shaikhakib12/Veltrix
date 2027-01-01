@@ -13,7 +13,7 @@ import {
   Siren,
   Timer,
 } from 'lucide-react';
-import { fetchDashboardSummary, seedDemoData } from '../lib/api/endpoints';
+import { fetchDashboardSummary, fetchScans, seedDemoData } from '../lib/api/endpoints';
 import { MitreBars, SeverityDonut, VelocityChart } from '../components/charts';
 import {
   Badge,
@@ -61,6 +61,14 @@ export function OverviewPage() {
 
   const data = summary.data?.data;
   const kpis = data?.kpis;
+  const quiet = kpis?.eventsInWindow === 0 && kpis.activeScans === 0;
+  const history = useQuery({
+    queryKey: ['scans', { limit: 1 }],
+    queryFn: () => fetchScans({ limit: 1 }),
+    enabled: quiet,
+    refetchInterval: 30_000,
+  });
+  const onboarding = quiet && history.isSuccess && !history.data.items.length && !history.data.nextCursor;
 
   const assets = useMemo(
     () => [...(data?.assets || [])].sort((a, b) => b.riskScore - a.riskScore),
@@ -83,7 +91,10 @@ export function OverviewPage() {
               variant="secondary"
               size="sm"
               icon={RefreshCw}
-              onClick={() => summary.refetch()}
+              onClick={() => {
+                summary.refetch();
+                if (quiet) history.refetch();
+              }}
               disabled={summary.isFetching}
             >
               {summary.isFetching ? 'Refreshing…' : 'Refresh'}
@@ -139,6 +150,25 @@ export function OverviewPage() {
 
       {data && kpis ? (
         <>
+          {onboarding && (
+            <Card className="space-y-4 p-5">
+              <h2 className="text-lg font-semibold">Get started with website monitoring</h2>
+              <ol className="grid gap-3 md:grid-cols-3">
+                {[
+                  { title: 'Add & verify a website', path: '/websites', done: kpis.verifiedAssets > 0 },
+                  { title: 'Run a baseline scan', path: '/scans', done: false },
+                  { title: 'Connect live telemetry', path: '/integrations', done: kpis.assetsWithTelemetry > 0 },
+                ].map((step, index) => (
+                  <li key={step.path}>
+                    <Link className="flex h-full items-center justify-between gap-2 rounded-lg border border-slate-800 p-4 text-sm font-medium text-white hover:bg-veltrix-subtle" to={step.path}>
+                      <span>{index + 1}. {step.title}</span>
+                      {step.done ? <Badge tone="success">Done</Badge> : <ArrowUpRight className="h-4 w-4 shrink-0" />}
+                    </Link>
+                  </li>
+                ))}
+              </ol>
+            </Card>
+          )}
           <RevealSection index={1}>
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-3 xl:grid-cols-6">
             <KpiTile

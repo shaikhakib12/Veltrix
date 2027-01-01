@@ -525,7 +525,7 @@ export async function fetchFinding(findingId: string) {
 
 export async function updateFindingStatus(
   findingId: string,
-  payload: { status: import('./types').FindingStatus; justification?: string }
+  payload: { status: import('./types').FindingStatus; justification?: string; expectedUpdatedAt?: string }
 ) {
   const response = await apiRequest<ApiResponse<import('./types').FindingDetail>>(
     `/findings/${findingId}`,

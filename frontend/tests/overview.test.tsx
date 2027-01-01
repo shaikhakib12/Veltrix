@@ -6,6 +6,26 @@ import { OverviewPage } from '../src/pages/OverviewPage';
 import { AuthProvider } from '../src/features/auth/AuthProvider';
 
 describe('OverviewPage Component', () => {
+  it.each([true, false])('checks actual scan history before onboarding an idle organization (empty=%s)', empty => {
+    const qc = new QueryClient();
+    qc.setQueryData(['dashboard', 'summary', 24], { data: {
+      generatedAt: new Date().toISOString(), rangeHours: 24,
+      kpis: { eventsInWindow: 0, activeScans: 0, verifiedAssets: 0, totalAssets: 0,
+        assetsWithTelemetry: 0, openIncidents: 0, attacksInWindow: 0, detectionsInWindow: 0,
+        avgRiskScore: 0, criticalIncidents: 0, resolvedIncidents: 0 },
+      assets: [], recentIncidents: [], severity: [], velocity: [], mitre: [], riskBands: [],
+    } });
+    qc.setQueryData(['scans', { limit: 1 }], { items: empty ? [] : [{ status: 'COMPLETED' }] });
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={qc}>
+        <AuthProvider><MemoryRouter><OverviewPage /></MemoryRouter></AuthProvider>
+      </QueryClientProvider>
+    );
+    for (const step of ['Add &amp; verify a website', 'Run a baseline scan', 'Connect live telemetry']) {
+      expect(html.includes(step)).toBe(empty);
+    }
+  });
+
   it('renders executive overview metrics, headers and control buttons', () => {
     const qc = new QueryClient({
       defaultOptions: {

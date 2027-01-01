@@ -477,6 +477,7 @@ describe('Tenant Isolation in GSI Queries and Storage (TASK-805 Hardening)', () 
         targetUrl: 'https://beta-target.example.com/admin',
         discoveredAt: new Date().toISOString(),
         evidenceDigest: 'secret-digest-beta',
+        updatedAt: '2026-01-01T00:00:00.000Z',
         sha256Digest: 'secret-digest-beta',
         cvss: {
           score: 7.5,
@@ -514,6 +515,26 @@ describe('Tenant Isolation in GSI Queries and Storage (TASK-805 Hardening)', () 
       expect(res.status).toBe(404);
       expect(res.body.success).toBe(false);
       expect(res.body.error.code).toBe('SCAN_NOT_FOUND');
+    });
+
+    it('returns the triage version and editor and rejects a stale second save', async () => {
+      const auth = 'Bearer ' + tokenOrgB;
+      const url = '/api/v1/findings/finding-beta-secret';
+      const list = await request(app).get('/api/v1/findings').set('Authorization', auth).expect(200);
+      const expectedUpdatedAt = list.body.data.items[0].updatedAt;
+      expect(expectedUpdatedAt).toBe('2026-01-01T00:00:00.000Z');
+      const saved = await request(app).patch(url).set('Authorization', auth)
+        .send({ status: 'RESOLVED', expectedUpdatedAt }).expect(200);
+      expect(saved.body.data.updatedBy).toBe('user-b');
+      expect(saved.body.data.updatedAt).toEqual(expect.any(String));
+      expect(saved.body.data.updatedAt).not.toBe(expectedUpdatedAt);
+      const stale = await request(app).patch(url).set('Authorization', auth)
+        .send({ status: 'OPEN', expectedUpdatedAt }).expect(409);
+      expect(stale.body.error.code).toBe('CONCURRENT_UPDATE_CONFLICT');
+      const latest = await request(app).get(url).set('Authorization', auth).expect(200);
+      expect(latest.body.data).toMatchObject({
+        status: 'RESOLVED', updatedAt: saved.body.data.updatedAt, updatedBy: 'user-b',
+      });
     });
 
     it('allows Org B to read their own scans and findings', async () => {

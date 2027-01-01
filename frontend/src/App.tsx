@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { RouterProvider } from 'react-router-dom';
 import { AuthProvider } from './features/auth/AuthProvider';
+import { getSessionVersion, subscribeSession } from './lib/auth/session';
 import { router } from './app/router';
 import { ThemeProvider } from './theme/ThemeProvider';
 import { RevealProvider } from './reveal/RevealProvider';
@@ -14,6 +15,15 @@ const queryClient = new QueryClient({
     },
   },
 });
+
+let cachedSession = getSessionVersion();
+const unsubscribe = subscribeSession(() => {
+  if (cachedSession !== getSessionVersion()) {
+    cachedSession = getSessionVersion();
+    queryClient.clear();
+  }
+});
+if (import.meta.hot) import.meta.hot.dispose(unsubscribe);
 
 export default function App() {
   return (

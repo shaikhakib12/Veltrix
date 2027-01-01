@@ -2,6 +2,7 @@ import {
   clearSession,
   getAccessToken,
   getRefreshToken,
+  getSessionVersion,
   updateTokens,
 } from '../auth/session';
 
@@ -44,15 +45,19 @@ async function parseResponse(response: Response): Promise<unknown> {
   return response.text().catch(() => null);
 }
 
-let refreshInFlight: Promise<boolean> | null = null;
+let refreshInFlight: { version: number; promise: Promise<boolean> } | null = null;
 
 async function refreshSession(): Promise<boolean> {
-  if (refreshInFlight) return refreshInFlight;
+  const version = getSessionVersion();
+  if (refreshInFlight?.version === version) return refreshInFlight.promise;
 
   const refreshToken = getRefreshToken();
-  if (!refreshToken) return false;
+  if (!refreshToken) {
+    clearSession();
+    return false;
+  }
 
-  refreshInFlight = (async () => {
+  const promise = (async () => {
     try {
       const response = await fetch(`${API_BASE}/auth/refresh`, {
         method: 'POST',
@@ -62,21 +67,24 @@ async function refreshSession(): Promise<boolean> {
       const payload = (await parseResponse(response)) as {
         data?: { accessToken?: string; refreshToken?: string };
       };
+      if (version !== getSessionVersion()) return false;
       if (!response.ok || !payload?.data?.accessToken) {
-        clearSession();
+        if (response.status === 401 || response.status === 403) clearSession();
         return false;
       }
       updateTokens(payload.data.accessToken, payload.data.refreshToken);
       return true;
     } catch {
-      clearSession();
       return false;
-    } finally {
-      refreshInFlight = null;
     }
   })();
 
-  return refreshInFlight;
+  refreshInFlight = { version, promise };
+  try {
+    return await promise;
+  } finally {
+    if (refreshInFlight?.promise === promise) refreshInFlight = null;
+  }
 }
 
 export interface RequestOptions extends Omit<RequestInit, 'body'> {
@@ -108,15 +116,20 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
     });
   };
 
+  const version = getSessionVersion();
+  const initialToken = auth ? getAccessToken() : null;
   let response = await execute();
-  if (response.status === 401 && auth) {
-    const refreshed = await refreshSession();
-    if (refreshed) {
+  if (response.status === 401 && auth && version === getSessionVersion()) {
+    const refreshed = initialToken !== getAccessToken() || await refreshSession();
+    if (refreshed && version === getSessionVersion()) {
       response = await execute();
     }
   }
 
   const payload = await parseResponse(response);
+  if (auth && version !== getSessionVersion() && response.ok) {
+    throw new ApiError('Session changed during request', 401, 'SESSION_CHANGED');
+  }
   if (!response.ok) {
     throw extractError(payload, response.status);
   }
