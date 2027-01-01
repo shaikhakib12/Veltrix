@@ -23,10 +23,10 @@ export class VeltrixClient {
       apiKey: config.apiKey,
       orgId: config.orgId,
       siteId: config.siteId || 'default-site',
-      endpoint: (config.endpoint || 'http://localhost:3000').replace(/\/+$/, ''),
-      maxBufferSize: config.maxBufferSize || 500,
-      maxBufferSizeBytes: config.maxBufferSizeBytes || 5 * 1024 * 1024,
-      bufferFlushIntervalMs: config.bufferFlushIntervalMs || 1000,
+      endpoint: (config.endpoint || 'http://localhost:4000').replace(/\/+$/, ''),
+      maxBufferSize: config.maxBufferSize ?? 500,
+      maxBufferSizeBytes: config.maxBufferSizeBytes ?? 5 * 1024 * 1024,
+      bufferFlushIntervalMs: config.bufferFlushIntervalMs ?? 1000,
       maxRetries: config.maxRetries ?? 3,
       baseBackoffMs: config.baseBackoffMs || 1000,
       maxBackoffMs: config.maxBackoffMs || 8000,
@@ -36,6 +36,9 @@ export class VeltrixClient {
       fetcher: config.fetcher || globalThis.fetch,
     };
 
+    if (!Number.isSafeInteger(this.config.maxRetries) || this.config.maxRetries < 0) {
+      throw new RangeError('maxRetries must be a non-negative integer');
+    }
     this.buffer = new RingBuffer(this.config.maxBufferSize, this.config.maxBufferSizeBytes);
     this.sanitizer = new DataSanitizer(this.config.sanitizeParams);
 

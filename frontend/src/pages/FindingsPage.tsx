@@ -1,666 +1,235 @@
 import { useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import {
-  Bug,
-  Download,
-  Search,
-  ShieldAlert,
-  Terminal,
-  Copy,
-  Check,
-  X,
-  ShieldCheck,
-  FileCode,
-  RefreshCw,
-  Sparkles,
-  AlertTriangle,
-} from 'lucide-react';
-import {
-  fetchFindings,
-  updateFindingStatus,
-  verifyFindingEvidence,
-} from '../lib/api/endpoints';
-import type {
-  EvidenceVerificationResult,
-  FindingDetail,
-  FindingStatus,
-} from '../lib/api/types';
-import { useAuth } from '../features/auth/AuthProvider';
-import {
-  Card,
-  Button,
-  Badge,
-  SeverityBadge,
-  EmptyState,
-  LoadingPanel,
-} from '../components/ui/primitives';
+import { Link } from 'react-router-dom';
+import { useQuery } from '@tanstack/react-query';
+import { ChevronRight, Download, RefreshCw, Search, ShieldCheck } from 'lucide-react';
+import { fetchFindings, fetchWebsites } from '../lib/api/endpoints';
+import type { FindingDetail } from '../lib/api/types';
+import { findingsCsv, guidanceFor, headerTemplate, isHeader, isSimulated, markdownReport } from '../lib/finding-guidance';
+import { Badge, Button, Card, EmptyState, ErrorState, Skeleton, StatusBadge } from '../components/ui/primitives';
+import { CopyButton, FindingDrawer, Risk, statuses } from '../components/FindingDrawer';
 
-export { type FindingDetail };
+export type { FindingDetail };
 
-const PAGE_SIZE = 50;
+const severities = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFORMATIONAL'];
+const confidenceLevels = ['CONFIRMED', 'HIGH', 'MEDIUM', 'LOW'];
+const defaults = { severity: '', status: '', confidence: '', siteId: '' };
+const groups = ['Flat list', 'By site', 'By category', 'By severity'] as const;
+type Group = typeof groups[number];
 
-const SEVERITY_OPTIONS = ['ALL', 'CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFORMATIONAL'] as const;
-const STATUS_OPTIONS: Array<'ALL' | FindingStatus> = [
-  'ALL',
-  'OPEN',
-  'IN_REMEDIATION',
-  'RESOLVED',
-  'ACCEPTED_RISK',
-  'FALSE_POSITIVE',
-];
+function groupRows(items: FindingDetail[], group: Group) {
+  const buckets = new Map<string, FindingDetail[]>();
+  for (const f of items) {
+    const label = {
+      'By site': f.siteId,
+      'By severity': f.severity,
+      'By category': isHeader(f) ? 'Security Headers Hardening' : guidanceFor(f).category,
+      'Flat list': '',
+    }[group];
+    const bucket = buckets.get(label) ?? [];
+    bucket.push(f);
+    buckets.set(label, bucket);
+  }
+  const rows = [...buckets];
+  if (group === 'By severity') rows.sort(([a], [b]) => severities.indexOf(a) - severities.indexOf(b));
+  return rows;
+}
 
-function escapeCsvCell(value: unknown): string {
-  const str = String(value ?? '');
-  // Neutralize spreadsheet formula injection characters
-  const safe = /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
-  return `"${safe.replace(/"/g, '""')}"`;
+function Summary({ items }: { items: FindingDetail[] }) {
+  const counts = [
+    ['Total open', items.filter(f => f.status === 'OPEN').length, 'text-white'],
+    ['Critical & high', items.filter(f => ['CRITICAL', 'HIGH'].includes(f.severity)).length, 'text-rose-300'],
+    ['Medium', items.filter(f => f.severity === 'MEDIUM').length, 'text-amber-300'],
+    ['Low / info', items.filter(f => ['LOW', 'INFORMATIONAL'].includes(f.severity)).length, 'text-sky-300'],
+    ['Resolved', items.filter(f => f.status === 'RESOLVED').length, 'text-emerald-300'],
+  ] as const;
+  return (
+    <dl className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+      {counts.map(([label, count, color]) => (
+        <div key={label} className="vx-card p-3 last:col-span-2 sm:last:col-span-1 sm:p-4">
+          <dt className="text-xs font-medium text-slate-300">{label}</dt>
+          <dd className={'mt-1 text-2xl font-semibold tabular-nums ' + color}>{count}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+function exportPage(items: FindingDetail[], page: number) {
+  const blob = new Blob([findingsCsv(items)], { type: 'text/csv;charset=utf-8;' });
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(blob);
+  link.download = 'veltrix-findings-page-' + page + '.csv';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 }
 
 export function FindingsPage() {
-  const queryClient = useQueryClient();
-  const { can } = useAuth();
-  const canTriage = can(['SUPER_ADMIN', 'ORG_ADMIN', 'SECURITY_ANALYST']);
-
-  const [severityFilter, setSeverityFilter] = useState<string>('ALL');
-  const [statusFilter, setStatusFilter] = useState<'ALL' | FindingStatus>('ALL');
-  const [cursorStack, setCursorStack] = useState<Array<string | undefined>>([undefined]);
-  const [searchQuery, setSearchQuery] = useState<string>('');
-  const [selectedFinding, setSelectedFinding] = useState<FindingDetail | null>(null);
-  const [copied, setCopied] = useState(false);
-  const [actionError, setActionError] = useState<string | null>(null);
-  const [verificationState, setVerificationState] = useState<EvidenceVerificationResult | null>(null);
-
-  const cursor = cursorStack[cursorStack.length - 1];
-  const severityParam = severityFilter !== 'ALL' ? severityFilter : undefined;
-  const statusParam = statusFilter !== 'ALL' ? statusFilter : undefined;
-
-  const {
-    data: findingsPage,
-    isLoading,
-    isFetching,
-    error,
-    refetch,
-  } = useQuery({
-    queryKey: ['findings', { severity: severityParam, status: statusParam, cursor, limit: PAGE_SIZE }],
-    queryFn: () =>
-      fetchFindings({
-        severity: severityParam,
-        status: statusParam,
-        cursor,
-        limit: PAGE_SIZE,
-      }),
+  const [filters, setFilters] = useState(defaults);
+  const [search, setSearch] = useState('');
+  const [group, setGroup] = useState<Group>('Flat list');
+  const [technical, setTechnical] = useState(false);
+  const [selected, setSelected] = useState<FindingDetail | null>(null);
+  const [cursors, setCursors] = useState<string[]>([]);
+  const page = cursors.length + 1;
+  const params = {
+    siteId: filters.siteId || undefined, severity: filters.severity || undefined,
+    status: filters.status || undefined, confidence: filters.confidence || undefined,
+    limit: 50, cursor: cursors.at(-1),
+  };
+  const query = useQuery({ queryKey: ['findings', params], queryFn: () => fetchFindings(params) });
+  const websites = useQuery({ queryKey: ['websites'], queryFn: fetchWebsites });
+  const sites = new Map(websites.data?.sites.map(site => [site.siteId, site.primaryDomain]));
+  const items = query.data?.items ?? [];
+  for (const item of items) if (!sites.has(item.siteId)) sites.set(item.siteId, item.siteId);
+  if (filters.siteId && !sites.has(filters.siteId)) sites.set(filters.siteId, filters.siteId);
+  const term = search.trim().toLowerCase();
+  const visible = items.filter(f => {
+    const g = guidanceFor(f);
+    return [f.title, g.plainTitle, g.category, f.vulnType, f.ruleId, f.cwe, f.targetUri, sites.get(f.siteId)]
+      .join(' ').toLowerCase().includes(term);
   });
-
-  const statusMutation = useMutation({
-    mutationFn: ({ findingId, status }: { findingId: string; status: FindingStatus }) =>
-      updateFindingStatus(findingId, { status }),
-    onSuccess: (updated) => {
-      setActionError(null);
-      setSelectedFinding((prev) =>
-        prev && prev.findingId === updated.findingId ? { ...prev, status: updated.status } : prev
-      );
-      queryClient.invalidateQueries({ queryKey: ['findings'] });
-    },
-    onError: (err: Error) => {
-      setActionError(err.message || 'Failed to update finding status.');
-    },
-  });
-
-  const verifyMutation = useMutation({
-    mutationFn: (findingId: string) => verifyFindingEvidence(findingId),
-    onSuccess: (result) => {
-      setActionError(null);
-      setVerificationState(result);
-    },
-    onError: (err: Error) => {
-      setActionError(err.message || 'Failed to verify finding evidence.');
-    },
-  });
-
-  const findings = findingsPage?.items || [];
-  const nextCursor = findingsPage?.nextCursor;
-
-  const filtered = findings.filter((f) => {
-    if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase();
-      const matchTitle = f.title.toLowerCase().includes(q);
-      const matchType = f.vulnType.toLowerCase().includes(q);
-      const matchUri = f.targetUri.toLowerCase().includes(q);
-      const matchCwe = (f.cwe || '').toLowerCase().includes(q);
-      const matchRule = (f.ruleId || '').toLowerCase().includes(q);
-      if (!matchTitle && !matchType && !matchUri && !matchCwe && !matchRule) return false;
-    }
-    return true;
-  });
-
-  const criticalCount = findings.filter((f) => f.severity === 'CRITICAL').length;
-  const highCount = findings.filter((f) => f.severity === 'HIGH').length;
-  const openCount = findings.filter((f) => f.status === 'OPEN').length;
-  const hasDemoItems = findings.some((f) => f.isSimulated || f.dataSource === 'DEMO_FIXTURE');
-
-  const handleSeverityChange = (sev: string) => {
-    setSeverityFilter(sev);
-    setCursorStack([undefined]);
-  };
-
-  const handleStatusFilterChange = (st: 'ALL' | FindingStatus) => {
-    setStatusFilter(st);
-    setCursorStack([undefined]);
-  };
-
-  const handleSelectFinding = (finding: FindingDetail) => {
-    setSelectedFinding(finding);
-    setVerificationState(null);
-    setActionError(null);
-  };
-
-  const handleCopy = (text: string) => {
-    navigator.clipboard?.writeText(text);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
-  };
-
-  const handleStatusChange = (findingId: string, newStatus: FindingStatus) => {
-    setActionError(null);
-    statusMutation.mutate({ findingId, status: newStatus });
-  };
-
-  const handleExportCsv = () => {
-    const headers = [
-      'findingId',
-      'severity',
-      'cvssScore',
-      'status',
-      'confidence',
-      'title',
-      'vulnType',
-      'ruleId',
-      'cwe',
-      'targetUri',
-      'isSimulated',
-      'discoveredAt',
-    ];
-    const rows = filtered.map((f) =>
-      [
-        f.findingId,
-        f.severity,
-        f.cvssScore,
-        f.status,
-        f.confidence,
-        f.title,
-        f.vulnType,
-        f.ruleId,
-        f.cwe,
-        f.targetUri,
-        Boolean(f.isSimulated),
-        f.discoveredAt,
-      ]
-        .map(escapeCsvCell)
-        .join(',')
-    );
-    const csv = [headers.join(','), ...rows].join('\n');
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `veltrix-findings-page-${cursorStack.length}.csv`;
-    link.click();
-    URL.revokeObjectURL(url);
+  const next = query.data?.nextCursor;
+  // Some adapters only report the page size. Only display a larger server count as a total.
+  const total = query.data?.total;
+  const reportedTotal = total != null && total > items.length ? total : undefined;
+  const filtered = Boolean(term || Object.values(filters).some(Boolean));
+  const controls = [
+    ['severity', 'Severity', severities], ['status', 'Status', statuses],
+    ['confidence', 'Confidence', confidenceLevels], ['siteId', 'Site', [...sites.keys()]],
+  ] as const;
+  const bundles = groupRows(visible.filter(f => isHeader(f) && !isSimulated(f) &&
+    ['OPEN', 'IN_REMEDIATION'].includes(f.status)), 'By site');
+  const reset = () => {
+    setFilters(defaults);
+    setCursors([]);
+    setSearch('');
   };
 
   return (
-    <div className="space-y-6">
-      {/* Header */}
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+    <div className="min-w-0 space-y-5">
+      <header className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="flex items-center gap-2 text-xl font-bold text-white">
-            <Bug className="h-5 w-5 text-rose-400" />
-            Vulnerability Findings & Evidence Ledger
-          </h1>
-          <p className="text-xs text-slate-400">
-            Detected security flaws, CWE/OWASP mappings, and reproducible evidence logs
-          </p>
+          <h1 className="text-2xl font-semibold tracking-tight">Vulnerability Findings</h1>
+          <p className="mt-1 text-sm">Evidence Ledger · Review risks and fixes by site.</p>
         </div>
-        <div className="flex items-center gap-2">
-          <Button
-            variant="secondary"
-            size="sm"
-            icon={RefreshCw}
-            disabled={isFetching}
-            onClick={() => refetch()}
-          >
-            Refresh
-          </Button>
-          <Button
-            variant="secondary"
-            size="sm"
-            icon={Download}
-            disabled={filtered.length === 0}
-            onClick={handleExportCsv}
-          >
-            Export CSV
-          </Button>
+        <div className={items.length ? 'flex flex-wrap gap-2' : 'flex flex-wrap gap-2 max-sm:hidden'}>
+          <Button size="sm" icon={RefreshCw} aria-label="Refresh findings" disabled={query.isFetching}
+            onClick={() => query.refetch()} />
+          <Button size="sm" icon={Download} disabled={!visible.length || query.isError}
+            onClick={() => exportPage(visible, page)}>Export CSV</Button>
+          <CopyButton label="Copy Markdown report" text={markdownReport(visible, page)} disabled={!visible.length || query.isError} />
         </div>
-      </div>
+      </header>
 
-      {/* Contract Notice Banner */}
-      <div className="flex items-start gap-3 rounded-xl border border-cyan-500/20 bg-cyan-500/5 p-4 text-cyan-200">
-        <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-cyan-400" />
-        <div className="text-xs">
-          <span className="font-semibold text-cyan-300">Phase 8 Vulnerability Catalog Ready:</span>{' '}
-          Findings generated during authorized scans, passive analysis, and active probes are aggregated here with CWE ratings, confidence markers, and reproduction cURL commands.
-          {hasDemoItems ? (
-            <span className="ml-1 font-semibold text-amber-300">
-              Showing explicitly enabled simulated demo fixtures — these are not live scan findings.
-            </span>
-          ) : null}
-        </div>
-      </div>
-
-      {/* KPI Stats Banner */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-        <Card className="p-3">
-          <div className="text-slate-400 text-xs">Loaded on Page</div>
-          <div className="text-xl font-bold font-mono text-white mt-0.5">{findings.length}</div>
-        </Card>
-        <Card className="p-3">
-          <div className="text-rose-400 text-xs">Critical (Page)</div>
-          <div className="text-xl font-bold font-mono text-rose-300 mt-0.5">{criticalCount}</div>
-        </Card>
-        <Card className="p-3">
-          <div className="text-amber-400 text-xs">High Severity (Page)</div>
-          <div className="text-xl font-bold font-mono text-amber-300 mt-0.5">{highCount}</div>
-        </Card>
-        <Card className="p-3">
-          <div className="text-cyan-400 text-xs">Open (Page)</div>
-          <div className="text-xl font-bold font-mono text-cyan-300 mt-0.5">{openCount}</div>
-        </Card>
-      </div>
-
-      {/* Filter and Search Bar */}
-      <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-        <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter by severity">
-          {SEVERITY_OPTIONS.map((sev) => (
-            <button
-              key={sev}
-              type="button"
-              onClick={() => handleSeverityChange(sev)}
-              className={`rounded-lg px-3 py-1 text-xs font-semibold border transition ${
-                severityFilter === sev
-                  ? 'bg-cyan-500/10 border-cyan-500 text-cyan-300'
-                  : 'bg-slate-900 border-slate-800 text-slate-400 hover:border-slate-700'
-              }`}
-            >
-              {sev}
-            </button>
+      <Card className="space-y-3 p-3 sm:p-4">
+        <div className="grid grid-cols-2 gap-2 lg:grid-cols-4 xl:grid-cols-[1.6fr_repeat(4,minmax(0,1fr))]">
+          <label className="relative col-span-2 lg:col-span-4 xl:col-span-1">
+            <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2" />
+            <input type="search" className="vx-input pl-9" placeholder="Search this page" aria-label="Search this page"
+              value={search} onChange={e => setSearch(e.target.value)} />
+          </label>
+          {controls.map(([key, label, options]) => (
+            <select className="vx-input min-w-0 truncate rounded-full" aria-label={label} key={key} value={filters[key]}
+              onChange={e => { setFilters({ ...filters, [key]: e.target.value }); setCursors([]); }}>
+              <option value="">{label} · All</option>
+              {options.map(option => <option key={option} value={option}>
+                {key === 'siteId' ? sites.get(option) : option.replaceAll('_', ' ')}
+              </option>)}
+            </select>
           ))}
         </div>
-
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-          <label className="sr-only" htmlFor="finding-status-filter">Filter by status</label>
-          <select
-            id="finding-status-filter"
-            value={statusFilter}
-            onChange={(e) => handleStatusFilterChange(e.target.value as 'ALL' | FindingStatus)}
-            className="rounded-lg border border-slate-800 bg-slate-900/60 px-2.5 py-1.5 text-xs text-slate-200 focus:border-cyan-500 focus:outline-none"
-          >
-            {STATUS_OPTIONS.map((st) => (
-              <option key={st} value={st}>
-                {st === 'ALL' ? 'All Statuses' : st}
-              </option>
-            ))}
-          </select>
-
-          <div className="relative">
-            <Search className="absolute left-3 top-2.5 h-3.5 w-3.5 text-slate-500" />
-            <input
-              type="text"
-              aria-label="Search findings on current page"
-              placeholder={nextCursor ? 'Search current page...' : 'Search CWE, endpoint, vuln type...'}
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full sm:w-64 rounded-lg border border-slate-800 bg-slate-900/60 pl-8 pr-3 py-1.5 text-xs text-white placeholder-slate-500 focus:border-cyan-500 focus:outline-none"
-            />
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="contents sm:flex sm:flex-wrap sm:items-center sm:gap-2">
+            <div role="group" aria-label="Reading mode" className="flex rounded-md border border-slate-800 bg-veltrix-chrome p-1">
+              {['Plain English', 'Technical'].map((mode, index) => (
+                <button key={mode} aria-pressed={technical === Boolean(index)} onClick={() => setTechnical(index === 1)}
+                  className="rounded px-3 py-1.5 text-xs font-medium aria-pressed:bg-veltrix-subtle aria-pressed:text-white">{mode}</button>
+              ))}
+            </div>
+            <select className="vx-input w-auto" aria-label="Group findings" value={group} onChange={e => setGroup(e.target.value as Group)}>
+              {groups.map(name => <option key={name}>{name}</option>)}
+            </select>
           </div>
+          <Button size="sm" variant="ghost" onClick={reset}>Reset filters</Button>
         </div>
-      </div>
+        {websites.isError && <p className="text-xs text-amber-300">Site directory unavailable. Showing site IDs from this page. <button className="underline" onClick={() => websites.refetch()}>Retry</button></p>}
+      </Card>
 
-      {/* Error State */}
-      {error && (
-        <div className="flex items-center justify-between gap-3 rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-300">
-          <div className="flex items-center gap-2">
-            <AlertTriangle className="h-4 w-4 shrink-0 text-rose-400" />
-            <span>{error instanceof Error ? error.message : 'Failed to load findings.'}</span>
-          </div>
-          <Button variant="secondary" size="sm" onClick={() => refetch()}>
-            Retry
-          </Button>
+      {query.isLoading ? <div role="status" aria-label="Loading findings" className="space-y-3">
+        {[0, 1, 2, 3].map(i => <Skeleton key={i} className="h-24" />)}
+      </div> : query.isError ? <ErrorState message={query.error.message} onRetry={() => query.refetch()} /> :
+      <>
+        <div className="space-y-2">
+          <p className="text-xs" aria-live="polite">
+            Page {page} · {visible.length} of {items.length} loaded
+            {reportedTotal && <> · {reportedTotal} matching server filters</>}
+            {visible.length > 0 && <> · Counts and exports cover visible rows only.</>}
+          </p>
+          {visible.length > 0 && <Summary items={visible} />}
         </div>
-      )}
-
-      {/* Loading State */}
-      {isLoading && (
-        <Card className="p-6">
-          <LoadingPanel rows={4} />
-        </Card>
-      )}
-
-      {/* Findings Table */}
-      {!isLoading && !error && filtered.length === 0 ? (
-        <Card className="p-8">
-          <EmptyState
-            icon={Bug}
-            title="No Security Findings Recorded"
-            description="Verified findings from authorized vulnerability scans will appear here once assessments complete."
-          />
-        </Card>
-      ) : !isLoading && !error ? (
-        <Card className="overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="border-b border-slate-800 bg-slate-900/50 text-[10px] uppercase tracking-wider text-slate-400">
-                <tr>
-                  <th className="px-4 py-3">Severity</th>
-                  <th className="px-4 py-3">CVSS</th>
-                  <th className="px-4 py-3">Vulnerability Flaw & Rule</th>
-                  <th className="px-4 py-3">CWE Mapping</th>
-                  <th className="px-4 py-3">Target Endpoint</th>
-                  <th className="px-4 py-3">Confidence & Status</th>
-                  <th className="px-4 py-3 text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-800/60 font-mono text-slate-300">
-                {filtered.map((f) => (
-                  <tr
-                    key={f.findingId}
-                    className="hover:bg-slate-800/30 transition cursor-pointer"
-                    onClick={() => handleSelectFinding(f)}
-                  >
-                    <td className="px-4 py-3 font-sans">
-                      <SeverityBadge severity={f.severity} />
-                    </td>
-                    <td className="px-4 py-3">
-                      <span className="font-bold text-rose-300">{f.cvssScore}</span>
-                    </td>
-                    <td className="px-4 py-3 font-sans">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-semibold text-white">{f.title}</span>
-                        {(f.isSimulated || f.dataSource === 'DEMO_FIXTURE') && (
-                          <span className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-amber-500/15 text-amber-300 border border-amber-500/30">
-                            SIMULATED DEMO
-                          </span>
-                        )}
-                      </div>
-                      <div className="flex items-center gap-2 mt-1 flex-wrap">
-                        <span className="text-[11px] font-mono text-cyan-400">{f.vulnType}</span>
-                        {f.ruleId && (
-                          <span className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-slate-800 text-slate-300 border border-slate-700">
-                            {f.ruleId}
-                          </span>
-                        )}
-                      </div>
-                    </td>
-                    <td className="px-4 py-3 font-mono text-slate-400 text-[11px]">
-                      {f.cwe || 'N/A'}
-                    </td>
-                    <td className="px-4 py-3 font-mono text-slate-300">
-                      {f.targetUri}
-                    </td>
-                    <td className="px-4 py-3 font-sans">
-                      <div className="flex flex-col gap-1">
-                        {f.confidence && (
-                          <span className="inline-flex items-center gap-1 font-mono text-[10px] px-1.5 py-0.5 rounded bg-purple-500/10 text-purple-300 border border-purple-500/20 w-fit">
-                            <Sparkles className="h-2.5 w-2.5" />
-                            {f.confidence}
-                          </span>
-                        )}
-                        <Badge
-                          tone={
-                            f.status === 'RESOLVED'
-                              ? 'success'
-                              : f.status === 'IN_REMEDIATION'
-                                ? 'medium'
-                                : f.status === 'FALSE_POSITIVE' || f.status === 'ACCEPTED_RISK'
-                                  ? 'info'
-                                  : 'critical'
-                          }
-                        >
-                          {f.status}
-                        </Badge>
-                      </div>
-                    </td>
-                    <td className="px-4 py-3 text-right font-sans">
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleSelectFinding(f);
-                        }}
-                        className="text-xs text-cyan-400 hover:text-cyan-300 font-semibold"
-                      >
-                        Inspect Evidence →
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-
-          {(cursorStack.length > 1 || nextCursor) && (
-            <div className="flex items-center justify-between border-t border-slate-800 px-4 py-3">
-              <span className="text-[11px] font-mono text-slate-500">
-                Page {cursorStack.length} · showing {findings.length} findings
-              </span>
-              <div className="flex items-center gap-2">
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  disabled={cursorStack.length === 1 || isFetching}
-                  onClick={() => setCursorStack((stack) => stack.slice(0, -1))}
-                >
-                  Previous
-                </Button>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  disabled={!nextCursor || isFetching}
-                  onClick={() => nextCursor && setCursorStack((stack) => [...stack, nextCursor])}
-                >
-                  Next
-                </Button>
-              </div>
+        {bundles.map(([siteId, rows]) => {
+          const snippet = headerTemplate(rows);
+          if (rows.length < 2 || !snippet) return null;
+          return <Card key={siteId} className="space-y-2 p-4 text-xs [overflow-wrap:anywhere]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="font-semibold">Security Headers Hardening · {sites.get(siteId)} · {rows.length} findings</h2>
+              <CopyButton label="Copy combined _headers" text={snippet} />
             </div>
-          )}
-        </Card>
-      ) : null}
-
-      {/* Finding Evidence Drawer / Modal */}
-      {selectedFinding && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="finding-detail-title"
-        >
-          <Card className="w-full max-w-2xl border-slate-700 bg-slate-900 shadow-2xl p-6 space-y-5 animate-in fade-in zoom-in-95 max-h-[90vh] overflow-y-auto">
-            <div className="flex items-start justify-between border-b border-slate-800 pb-3 gap-2">
-              <div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <SeverityBadge severity={selectedFinding.severity} />
-                  <span className="font-mono text-xs font-bold text-rose-400">
-                    CVSS {selectedFinding.cvssScore}
-                  </span>
-                  <span className="font-mono text-xs text-slate-400">
-                    {selectedFinding.findingId}
-                  </span>
-                  {(selectedFinding.isSimulated || selectedFinding.dataSource === 'DEMO_FIXTURE') && (
-                    <span className="font-mono text-[10px] px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
-                      SIMULATED DEMO
+            <details><summary className="cursor-pointer">Review site-wide template before applying</summary>
+              <p className="my-2">Merge with existing headers for static assets. Check route scope, browser features and policy compatibility in staging. Report-only policies log violations without enforcing them.</p>
+              <pre className="whitespace-pre-wrap break-all">{snippet}</pre>
+            </details>
+          </Card>;
+        })}
+        {!visible.length && <Card>
+          <EmptyState icon={ShieldCheck} title={filtered || page > 1 ? 'No matching findings on this page' : 'No Security Findings Recorded'}
+            description={filtered ? 'Clear filters or search another page.' : 'Run a baseline assessment on a verified website to collect findings.'}
+            action={<Link className="text-sm font-medium text-white underline underline-offset-4" to="/scans">Go to Scans</Link>} />
+        </Card>}
+        {groupRows(visible, group).map(([name, rows]) => (
+          <section key={name} className="space-y-2">
+            {name && <h2 className="break-words text-sm font-semibold">{group === 'By site' ? sites.get(name) : name} · {rows.length}</h2>}
+            <Card className="divide-y divide-slate-800">
+              <div className="hidden grid-cols-[9rem_minmax(0,1fr)_9rem_1rem] gap-3 bg-veltrix-subtle px-4 py-3 text-xs font-medium lg:grid">
+                <span>Severity / CVSS</span><span>Finding and affected page</span><span>Triage</span>
+              </div>
+              {rows.map(f => {
+                const g = guidanceFor(f);
+                return (
+                  <button key={f.findingId} onClick={() => setSelected(f)}
+                    className="grid w-full min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 p-4 text-left transition hover:bg-white/5 focus-visible:-outline-offset-2 lg:grid-cols-[9rem_minmax(0,1fr)_9rem_auto]">
+                    <span className="col-span-2 lg:col-span-1"><Risk finding={f} /></span>
+                    <span className="min-w-0 space-y-1.5 [overflow-wrap:anywhere]">
+                      <span title={f.title} className="block text-sm font-semibold text-white">{technical ? f.title : g.plainTitle}</span>
+                      <span className="block text-[13px] leading-5">{technical ? f.cvssVector || 'Vector unavailable' : g.whyItMatters}</span>
+                      <span className="flex flex-wrap items-center gap-2 text-xs">
+                        <Badge>{g.category}</Badge>
+                        {isHeader(f) && <Badge>Security Headers Hardening</Badge>}
+                        {isSimulated(f) && <Badge tone="medium">SIMULATED DEMO</Badge>}
+                        <span className="font-mono" title={f.vulnType}>{f.ruleId}</span>
+                        {f.cwe && <span className="font-mono" title={f.cwe}>{technical ? f.cwe : f.cwe.split(':')[0]}</span>}
+                      </span>
+                      <span className="block text-xs">{sites.get(f.siteId)} · {f.targetUri}</span>
+                      {technical && <span className="block font-mono text-xs">{f.vulnType}</span>}
                     </span>
-                  )}
-                  {selectedFinding.ruleId && (
-                    <span className="font-mono text-xs px-2 py-0.5 rounded bg-slate-800 text-cyan-300 border border-slate-700">
-                      {selectedFinding.ruleId}
+                    <span className="col-start-1 flex flex-wrap items-center gap-2 lg:col-start-auto lg:flex-col lg:items-start">
+                      <StatusBadge status={f.status} />
+                      <span className="text-xs">Confidence · {f.confidence}</span>
                     </span>
-                  )}
-                  {selectedFinding.confidence && (
-                    <span className="font-mono text-xs px-2 py-0.5 rounded bg-purple-500/15 text-purple-300 border border-purple-500/30">
-                      {selectedFinding.confidence}
-                    </span>
-                  )}
-                </div>
-                <h2 id="finding-detail-title" className="text-base font-bold text-white mt-1.5">
-                  {selectedFinding.title}
-                </h2>
-                <div className="flex items-center gap-2 text-xs text-slate-400 mt-1 font-mono flex-wrap">
-                  <span>{selectedFinding.cwe}</span> • <span>{selectedFinding.owasp}</span>
-                </div>
-              </div>
-              <button
-                type="button"
-                aria-label="Close evidence dialog"
-                onClick={() => setSelectedFinding(null)}
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-
-            {actionError && (
-              <div className="flex items-center gap-2 rounded-lg border border-rose-500/40 bg-rose-500/10 p-2.5 text-xs text-rose-300">
-                <AlertTriangle className="h-4 w-4 shrink-0 text-rose-400" />
-                <span>{actionError}</span>
-              </div>
-            )}
-
-            {/* Target Endpoint */}
-            <div className="p-3 rounded-lg bg-slate-950 border border-slate-800 font-mono text-xs flex flex-wrap justify-between items-center gap-2">
-              <div className="min-w-0 break-all">
-                <span className="text-slate-500">Target URI: </span>
-                <span className="text-cyan-300 font-semibold">{selectedFinding.targetUri}</span>
-                {selectedFinding.targetParameter && (
-                  <span className="ml-2 text-slate-400">(Param: {selectedFinding.targetParameter})</span>
-                )}
-              </div>
-              <Badge tone="info">{selectedFinding.vulnType}</Badge>
-            </div>
-
-            {/* Cryptographic Evidence Verification */}
-            <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-lg bg-slate-950 border border-slate-800 text-xs">
-              <div className="space-y-0.5">
-                <div className="font-semibold text-white">Evidence Integrity Verification</div>
-                {verificationState ? (
-                  <div className="font-mono text-[11px] text-slate-300">
-                    Status:{' '}
-                    <span
-                      className={
-                        verificationState.status === 'VERIFIED_GENUINE'
-                          ? 'text-emerald-400 font-bold'
-                          : verificationState.status === 'INTEGRITY_VERIFIED_UNSIGNED'
-                            ? 'text-cyan-300 font-bold'
-                            : 'text-amber-300 font-bold'
-                      }
-                    >
-                      {verificationState.status}
-                    </span>
-                    {verificationState.reason ? ` — ${verificationState.reason}` : ''}
-                  </div>
-                ) : (
-                  <div className="text-[11px] text-slate-400">
-                    Recomputes canonical SHA-256 digest and verifies authority signature when present.
-                  </div>
-                )}
-              </div>
-              <Button
-                variant="secondary"
-                size="sm"
-                icon={ShieldCheck}
-                disabled={verifyMutation.isPending}
-                onClick={() => verifyMutation.mutate(selectedFinding.findingId)}
-              >
-                {verifyMutation.isPending ? 'Verifying...' : 'Verify Evidence'}
-              </Button>
-            </div>
-
-            {/* Reproducible Evidence Section */}
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <h3 className="text-xs font-bold text-white flex items-center gap-1.5">
-                  <Terminal className="h-3.5 w-3.5 text-cyan-400" />
-                  Reproducible PoC Command
-                </h3>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  icon={copied ? Check : Copy}
-                  onClick={() => handleCopy(selectedFinding.curlReproduction)}
-                >
-                  {copied ? 'Copied' : 'Copy cURL'}
-                </Button>
-              </div>
-              <pre className="p-3 rounded bg-slate-950 border border-slate-800 font-mono text-xs text-emerald-300 overflow-x-auto">
-                {selectedFinding.curlReproduction}
-              </pre>
-            </div>
-
-            {/* Evidence HTTP Logs */}
-            <div className="space-y-2">
-              <h3 className="text-xs font-bold text-white flex items-center gap-1.5">
-                <FileCode className="h-3.5 w-3.5 text-cyan-400" />
-                Evidence HTTP Exchange
-              </h3>
-              <div className="space-y-1.5">
-                <div className="text-[10px] text-slate-500 font-mono uppercase">Request Payload</div>
-                <pre className="p-2.5 rounded bg-slate-950 border border-slate-800 font-mono text-[11px] text-slate-300 overflow-x-auto">
-                  {selectedFinding.evidenceRequest}
-                </pre>
-                <div className="text-[10px] text-slate-500 font-mono uppercase">Server Response</div>
-                <pre className="p-2.5 rounded bg-slate-950 border border-slate-800 font-mono text-[11px] text-amber-200 overflow-x-auto">
-                  {selectedFinding.evidenceResponse}
-                </pre>
-              </div>
-            </div>
-
-            {/* Remediation Guidance */}
-            <div className="p-3.5 rounded-lg bg-emerald-950/20 border border-emerald-800/40 text-xs text-emerald-200 space-y-1">
-              <div className="font-bold flex items-center gap-1.5 text-emerald-300">
-                <ShieldCheck className="h-4 w-4" />
-                Remediation Guidance
-              </div>
-              <p className="text-[11px] leading-relaxed text-emerald-200/90">
-                {selectedFinding.remediation}
-              </p>
-            </div>
-
-            {/* Status Change & Footer */}
-            <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-800">
-              <div className="flex items-center gap-2 text-xs">
-                <label htmlFor="finding-triage-status" className="text-slate-400">Status:</label>
-                <select
-                  id="finding-triage-status"
-                  disabled={!canTriage || statusMutation.isPending}
-                  value={selectedFinding.status}
-                  onChange={(e) =>
-                    handleStatusChange(selectedFinding.findingId, e.target.value as FindingStatus)
-                  }
-                  className="bg-slate-950 border border-slate-800 rounded px-2 py-1 text-white text-xs disabled:opacity-60"
-                >
-                  <option value="OPEN">OPEN</option>
-                  <option value="IN_REMEDIATION">IN_REMEDIATION</option>
-                  <option value="RESOLVED">RESOLVED</option>
-                  <option value="ACCEPTED_RISK">ACCEPTED_RISK</option>
-                  <option value="FALSE_POSITIVE">FALSE_POSITIVE</option>
-                </select>
-              </div>
-
-              <Button variant="ghost" size="sm" onClick={() => setSelectedFinding(null)}>
-                Close Evidence
-              </Button>
-            </div>
-          </Card>
-        </div>
-      )}
+                    <ChevronRight aria-hidden className="col-start-2 row-start-2 h-4 w-4 lg:col-start-auto lg:row-start-auto" />
+                  </button>
+                );
+              })}
+            </Card>
+          </section>
+        ))}
+      </>}
+      {(page > 1 || next) && <nav aria-label="Findings pages" className="flex flex-wrap items-center justify-between gap-2 text-xs">
+        <Button size="sm" disabled={page === 1 || query.isFetching} onClick={() => setCursors(cursors.slice(0, -1))}>Previous</Button>
+        Page {page}
+        <Button size="sm" disabled={!next || query.isFetching} onClick={() => next && setCursors([...cursors, next])}>Next</Button>
+      </nav>}
+      {selected && <FindingDrawer key={selected.findingId} finding={selected} close={() => setSelected(null)} />}
     </div>
   );
 }

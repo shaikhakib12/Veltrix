@@ -1,4 +1,5 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { apiRequest } from '../src/lib/api/client';
 import {
   getStoredSession,
   setStoredSession,
@@ -9,6 +10,55 @@ import {
 } from '../src/lib/auth/session';
 
 describe('Auth Session Store', () => {
+  afterEach(() => {
+    clearStoredSession();
+    vi.unstubAllGlobals();
+  });
+
+  const user = {
+    userId: 'user-a', username: 'analyst', role: 'SECURITY_ANALYST' as const,
+    orgId: 'org-a', email: 'analyst@example.com', createdAt: '2026-11-03T00:00:00Z',
+  };
+
+  it('removes the previous refresh token when the new session has none', () => {
+    const values = new Map<string, string>();
+    vi.stubGlobal('window', { sessionStorage: {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => values.set(key, value),
+      removeItem: (key: string) => values.delete(key),
+    } });
+    setStoredSession({ accessToken: 'old', refreshToken: 'old-refresh', user });
+    setStoredSession({ accessToken: 'new', user });
+    expect(getRefreshToken()).toBeNull();
+  });
+
+  it('does not overwrite a newer login or retry an old request after a session change', async () => {
+    setStoredSession({ accessToken: 'old', refreshToken: 'old-refresh', user });
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce(new Response(null, { status: 401 }))
+      .mockImplementationOnce(async () => {
+        setStoredSession({ accessToken: 'new', user: { ...user, orgId: 'org-b' } });
+        return Response.json({ data: { accessToken: 'late-token' } });
+      });
+    vi.stubGlobal('fetch', fetcher);
+    await expect(apiRequest('/events')).rejects.toMatchObject({ status: 401 });
+    expect(getAccessToken()).toBe('new');
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it('shares one token rotation across concurrent requests', async () => {
+    setStoredSession({ accessToken: 'old', refreshToken: 'refresh', user });
+    const fetcher = vi.fn(async (url: string, options: RequestInit) => {
+      if (url.endsWith('/auth/refresh')) return Response.json({ data: { accessToken: 'rotated' } });
+      return new Headers(options.headers).get('Authorization') === 'Bearer rotated'
+        ? Response.json({ success: true })
+        : new Response(null, { status: 401 });
+    });
+    vi.stubGlobal('fetch', fetcher);
+    await Promise.all([apiRequest('/events'), apiRequest('/incidents')]);
+    expect(fetcher.mock.calls.filter(([url]) => url.endsWith('/auth/refresh'))).toHaveLength(1);
+  });
+
   beforeEach(() => {
     clearStoredSession();
   });

@@ -1,3 +1,4 @@
+import { Overlay } from './ui/Overlay';
 import React, { useState, useEffect } from 'react';
 import {
   Globe,
@@ -152,6 +153,7 @@ export function WebsiteInventory() {
         text: res.message || `Domain '${selectedSiteForVerify.primaryDomain}' successfully verified!`,
       });
       setSelectedSiteForVerify(null);
+      setGhForm(prev => ({ ...prev, githubToken: '' }));
       setVerifyError(null);
       await loadSites();
     } catch (err: unknown) {
@@ -206,12 +208,8 @@ export function WebsiteInventory() {
     try {
       await navigator.clipboard.writeText(text);
     } catch {
-      const el = document.createElement('textarea');
-      el.value = text;
-      document.body.appendChild(el);
-      el.select();
-      document.execCommand('copy');
-      document.body.removeChild(el);
+      setVerifyError('Clipboard unavailable. Select the value and copy it manually.');
+      return;
     }
     setCopiedKey(key);
     window.setTimeout(() => {
@@ -239,6 +237,7 @@ export function WebsiteInventory() {
             <span>{actionMessage.text}</span>
           </div>
           <button
+            aria-label="Dismiss message"
             onClick={() => setActionMessage(null)}
             className="text-slate-400 hover:text-white"
           >
@@ -330,17 +329,17 @@ export function WebsiteInventory() {
             return (
               <div
                 key={site.siteId}
-                className="bg-veltrix-card border border-slate-800 hover:border-slate-700 rounded-xl p-5 space-y-4 transition-all shadow-md relative overflow-hidden"
+                className="bg-veltrix-card border border-slate-800 hover:border-slate-700 flex min-w-0 flex-col gap-4 rounded-xl p-4 transition-colors sm:p-5 [overflow-wrap:anywhere]"
               >
                 {/* Header row */}
-                <div className="flex items-start justify-between">
-                  <div className="space-y-1">
-                    <div className="flex items-center space-x-2">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="min-w-[min(100%,10rem)] flex-1 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
                       <span className="font-bold text-base text-white">{site.name}</span>
                       <span
                         className={`text-[10px] font-semibold px-2 py-0.5 rounded border uppercase ${
                           site.environment === 'PRODUCTION'
-                            ? 'bg-purple-950/60 text-purple-300 border-purple-800/60'
+                            ? 'bg-sky-950 text-sky-300 border-sky-800'
                             : 'bg-slate-800 text-slate-300 border-slate-700'
                         }`}
                       >
@@ -361,7 +360,7 @@ export function WebsiteInventory() {
                           ? 'bg-emerald-950/70 text-emerald-400 border-emerald-800/60'
                           : isGrace
                           ? 'bg-amber-950/70 text-amber-400 border-amber-800/60'
-                          : 'bg-blue-950/70 text-blue-400 border-blue-800/60'
+                          : 'bg-sky-950 text-sky-300 border-sky-800'
                       }`}
                     >
                       {isVerified ? (
@@ -376,7 +375,7 @@ export function WebsiteInventory() {
 
                     {/* Scan Eligibility Indicator */}
                     <div className="flex items-center space-x-1 text-[10px]">
-                      {site.scanBlocked ? (
+                      {!isVerified || site.scanBlocked ? (
                         <span className="text-amber-400 flex items-center space-x-1">
                           <ShieldX className="w-3 h-3" />
                           <span>Scan Freeze Active</span>
@@ -435,7 +434,7 @@ export function WebsiteInventory() {
                 </div>
 
                 {/* Expiration and Timeline */}
-                <div className="flex items-center justify-between text-[11px] text-slate-400">
+                <div className="mt-auto flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-300">
                   {site.expiresAt && (
                     <span>
                       Verification valid until:{' '}
@@ -454,11 +453,17 @@ export function WebsiteInventory() {
                 </div>
 
                 {/* Action buttons */}
-                <div className="pt-2 border-t border-slate-800 flex items-center justify-between">
+                <div className="pt-2 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center space-x-2">
                     {(!isVerified || isGrace) && (
                       <button
-                        onClick={() => setSelectedSiteForVerify(site)}
+                        onClick={() => {
+                          setVerifyMethod('META_TAG');
+                          setVerifyError(null);
+                          setCopiedKey(null);
+                          setGhPrResult(null);
+                          setSelectedSiteForVerify(site);
+                        }}
                         className="px-3 py-1.5 text-xs font-semibold rounded bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 hover:bg-cyan-500/30 transition-colors"
                       >
                         Verify Domain
@@ -477,6 +482,7 @@ export function WebsiteInventory() {
                   <button
                     onClick={() => handleDelete(site)}
                     className="p-1.5 text-slate-500 hover:text-rose-400 rounded hover:bg-slate-800 transition-colors"
+                    aria-label={`Delete ${site.primaryDomain}`}
                     title="Delete Website Asset"
                   >
                     <Trash2 className="w-4 h-4" />
@@ -490,14 +496,15 @@ export function WebsiteInventory() {
 
       {/* Modal: Register Website Asset */}
       {isAddModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-veltrix-card border border-slate-800 rounded-xl max-w-lg w-full p-6 space-y-5 shadow-2xl relative">
+        <Overlay label="Register website" onClose={() => setIsAddModalOpen(false)}>
+          <div className="bg-veltrix-card border border-slate-800 rounded-xl w-full p-4 sm:p-6 space-y-5 shadow-2xl relative">
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <h3 className="text-lg font-bold text-white flex items-center space-x-2">
                 <Globe className="w-5 h-5 text-cyan-400" />
                 <span>Register New Website Asset</span>
               </h3>
               <button
+                aria-label="Close registration"
                 onClick={() => setIsAddModalOpen(false)}
                 className="text-slate-400 hover:text-white"
               >
@@ -595,14 +602,14 @@ export function WebsiteInventory() {
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 font-semibold bg-cyan-400 hover:bg-cyan-300 text-slate-950 rounded-lg shadow-md transition-all"
+                  className="px-5 py-2 font-semibold bg-white hover:bg-white/90 text-veltrix-inverse rounded-lg shadow-md transition-all"
                 >
                   Register Asset
                 </button>
               </div>
             </form>
           </div>
-        </div>
+        </Overlay>
       )}
 
       {/* Modal: Domain Ownership Verification Details & Trigger */}
@@ -631,13 +638,13 @@ export function WebsiteInventory() {
         const copyField = (label: string, value: string, key: string, multiline = false) => (
           <div className="space-y-1.5">
             <div className="flex items-center justify-between">
-              <span className="text-[11px] font-medium uppercase tracking-wider text-zinc-400">
+              <span className="text-[11px] font-medium uppercase tracking-wider text-slate-300">
                 {label}
               </span>
               <button
                 type="button"
                 onClick={() => copyToClipboard(value, key)}
-                className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium text-zinc-300 hover:bg-white/10 hover:text-white transition-colors"
+                className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium text-slate-300 hover:bg-white/10 hover:text-white transition-colors"
               >
                 {copiedKey === key ? (
                   <>
@@ -652,7 +659,7 @@ export function WebsiteInventory() {
                 )}
               </button>
             </div>
-            <div className="rounded-lg border border-white/10 bg-zinc-950 px-3 py-2 font-mono text-xs text-zinc-100 select-all">
+            <div className="rounded-lg border border-veltrix-borderStrong bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 select-all">
               {multiline ? (
                 <pre className="whitespace-pre-wrap break-all leading-relaxed">{value}</pre>
               ) : (
@@ -674,24 +681,16 @@ export function WebsiteInventory() {
         ];
 
         return (
-          <div
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="verify-domain-title"
-            onClick={(e) => {
-              if (e.target === e.currentTarget) closeModal();
-            }}
-          >
-            <div className="flex w-full max-w-xl max-h-[88vh] flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#0d1117] shadow-2xl">
+          <Overlay label="Verify domain ownership" onClose={closeModal}>
+            <div className="flex w-full max-w-xl max-h-[88vh] flex-col overflow-hidden rounded-2xl border border-veltrix-borderStrong bg-veltrix-card shadow-2xl">
               {/* Sticky Header */}
-              <div className="flex shrink-0 items-start justify-between border-b border-white/10 px-6 py-4">
+              <div className="flex shrink-0 items-start justify-between border-b border-veltrix-borderStrong px-6 py-4">
                 <div className="min-w-0 pr-4">
                   <h3 id="verify-domain-title" className="flex items-center gap-2 text-base font-semibold text-white">
                     <ShieldCheck className="h-4.5 w-4.5 shrink-0 text-emerald-400" />
                     <span>Verify domain ownership</span>
                   </h3>
-                  <p className="mt-0.5 truncate font-mono text-xs text-zinc-400">
+                  <p className="mt-0.5 truncate font-mono text-xs text-slate-300">
                     {site.primaryDomain}
                   </p>
                 </div>
@@ -699,7 +698,7 @@ export function WebsiteInventory() {
                   type="button"
                   onClick={closeModal}
                   aria-label="Close verification modal"
-                  className="rounded-lg p-1.5 text-zinc-400 hover:bg-white/10 hover:text-white transition-colors"
+                  className="rounded-lg p-1.5 text-slate-300 hover:bg-white/10 hover:text-white transition-colors"
                 >
                   <X className="h-4 w-4" />
                 </button>
@@ -707,17 +706,18 @@ export function WebsiteInventory() {
 
               {/* Scrollable Body */}
               <div className="flex-1 overflow-y-auto px-6 py-5 space-y-4">
-                <p className="text-xs leading-relaxed text-zinc-400">
-                  Prove you control this domain using one of the three challenge methods below before running authorized security scans.
+                <p className="text-xs leading-relaxed text-slate-300">
+                  Prove you control this domain using one of these four methods before running authorized security scans.
                 </p>
 
                 {/* Method Tabs */}
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 rounded-xl border border-white/10 bg-black/40 p-1">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 rounded-xl border border-veltrix-borderStrong bg-veltrix-chrome p-1">
                   {tabs.map((tab) => {
                     const active = verifyMethod === tab.id;
                     return (
                       <button
                         key={tab.id}
+                        aria-pressed={active}
                         type="button"
                         onClick={() => {
                           setVerifyMethod(tab.id);
@@ -725,12 +725,12 @@ export function WebsiteInventory() {
                         }}
                         className={`rounded-lg px-2.5 py-2 text-left transition-colors ${
                           active
-                            ? 'bg-zinc-800 text-white shadow-sm ring-1 ring-white/10'
-                            : 'text-zinc-400 hover:bg-white/5 hover:text-zinc-200'
+                            ? 'bg-veltrix-subtle text-white shadow-sm ring-1 ring-white/10'
+                            : 'text-slate-300 hover:bg-white/5 hover:text-slate-200'
                         }`}
                       >
                         <div className="text-xs font-medium">{tab.label}</div>
-                        <div className="text-[10px] text-zinc-500">{tab.hint}</div>
+                        <div className="text-[10px] text-slate-300">{tab.hint}</div>
                       </button>
                     );
                   })}
@@ -749,22 +749,22 @@ export function WebsiteInventory() {
 
                 {/* Active Method Content */}
                 {verifyMethod === 'META_TAG' && (
-                  <div className="space-y-3 rounded-xl border border-white/10 bg-zinc-900/50 p-4">
-                    <p className="text-xs text-zinc-300 leading-relaxed">
-                      Add this exact tag inside <code className="rounded bg-white/10 px-1 py-0.5 font-mono text-[11px] text-zinc-100">&lt;head&gt;</code> on your homepage, redeploy, then click Verify.
+                  <div className="space-y-3 rounded-xl border border-veltrix-borderStrong bg-slate-900/50 p-4">
+                    <p className="text-xs text-slate-300 leading-relaxed">
+                      Add this exact tag inside <code className="rounded bg-white/10 px-1 py-0.5 font-mono text-[11px] text-slate-100">&lt;head&gt;</code> on your homepage, redeploy, then click Verify.
                     </p>
                     {copyField('HTML Meta Tag', expectedMetaTag, 'meta-tag')}
                   </div>
                 )}
 
                 {verifyMethod === 'GITHUB_PR' && (
-                  <div className="space-y-3 rounded-xl border border-white/10 bg-zinc-900/50 p-4">
-                    <p className="text-xs text-zinc-300 leading-relaxed">
+                  <div className="space-y-3 rounded-xl border border-veltrix-borderStrong bg-slate-900/50 p-4">
+                    <p className="text-xs text-slate-300 leading-relaxed">
                       Authorize VELTRIX to open a 1-line pull request adding the verification meta tag to your repository. Your token is used once in memory and <strong className="text-white">never stored</strong>.
                     </p>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <label className="space-y-1">
-                        <span className="text-[11px] font-medium uppercase tracking-wider text-zinc-400">
+                        <span className="text-[11px] font-medium uppercase tracking-wider text-slate-300">
                           Repository (owner/repo)
                         </span>
                         <input
@@ -772,11 +772,11 @@ export function WebsiteInventory() {
                           placeholder="username/my-site"
                           value={ghForm.repository}
                           onChange={(e) => setGhForm({ ...ghForm, repository: e.target.value })}
-                          className="w-full rounded-lg border border-white/10 bg-zinc-950 px-3 py-2 font-mono text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-400 focus:outline-none"
+                          className="w-full rounded-lg border border-veltrix-borderStrong bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 placeholder:text-slate-600 focus:border-emerald-400 focus:outline-none"
                         />
                       </label>
                       <label className="space-y-1">
-                        <span className="text-[11px] font-medium uppercase tracking-wider text-zinc-400">
+                        <span className="text-[11px] font-medium uppercase tracking-wider text-slate-300">
                           Base Branch
                         </span>
                         <input
@@ -784,12 +784,12 @@ export function WebsiteInventory() {
                           placeholder="main"
                           value={ghForm.baseBranch}
                           onChange={(e) => setGhForm({ ...ghForm, baseBranch: e.target.value })}
-                          className="w-full rounded-lg border border-white/10 bg-zinc-950 px-3 py-2 font-mono text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-400 focus:outline-none"
+                          className="w-full rounded-lg border border-veltrix-borderStrong bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 placeholder:text-slate-600 focus:border-emerald-400 focus:outline-none"
                         />
                       </label>
                     </div>
                     <label className="block space-y-1">
-                      <span className="text-[11px] font-medium uppercase tracking-wider text-zinc-400">
+                      <span className="text-[11px] font-medium uppercase tracking-wider text-slate-300">
                         HTML File Path
                       </span>
                       <input
@@ -797,11 +797,11 @@ export function WebsiteInventory() {
                         placeholder="index.html"
                         value={ghForm.filePath}
                         onChange={(e) => setGhForm({ ...ghForm, filePath: e.target.value })}
-                        className="w-full rounded-lg border border-white/10 bg-zinc-950 px-3 py-2 font-mono text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-400 focus:outline-none"
+                        className="w-full rounded-lg border border-veltrix-borderStrong bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 placeholder:text-slate-600 focus:border-emerald-400 focus:outline-none"
                       />
                     </label>
                     <label className="block space-y-1">
-                      <span className="text-[11px] font-medium uppercase tracking-wider text-zinc-400">
+                      <span className="text-[11px] font-medium uppercase tracking-wider text-slate-300">
                         GitHub Fine-Grained Token (Contents &amp; Pull Requests R/W)
                       </span>
                       <input
@@ -810,7 +810,7 @@ export function WebsiteInventory() {
                         placeholder="github_pat_..."
                         value={ghForm.githubToken}
                         onChange={(e) => setGhForm({ ...ghForm, githubToken: e.target.value })}
-                        className="w-full rounded-lg border border-white/10 bg-zinc-950 px-3 py-2 font-mono text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-400 focus:outline-none"
+                        className="w-full rounded-lg border border-veltrix-borderStrong bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 placeholder:text-slate-600 focus:border-emerald-400 focus:outline-none"
                       />
                     </label>
                     {ghPrResult && (
@@ -833,9 +833,9 @@ export function WebsiteInventory() {
                 )}
 
                 {verifyMethod === 'HTTP_CHALLENGE' && (
-                  <div className="space-y-3 rounded-xl border border-white/10 bg-zinc-900/50 p-4">
-                    <p className="text-xs text-zinc-300 leading-relaxed">
-                      Serve the exact JSON body below at the endpoint URL with HTTP <code className="rounded bg-white/10 px-1 py-0.5 font-mono text-[11px] text-zinc-100">200</code>.
+                  <div className="space-y-3 rounded-xl border border-veltrix-borderStrong bg-slate-900/50 p-4">
+                    <p className="text-xs text-slate-300 leading-relaxed">
+                      Serve the exact JSON body below at the endpoint URL with HTTP <code className="rounded bg-white/10 px-1 py-0.5 font-mono text-[11px] text-slate-100">200</code>.
                     </p>
                     {copyField('Endpoint URL', httpUrl, 'http-url')}
                     {copyField('Expected JSON Body', httpBody, 'http-body', true)}
@@ -843,9 +843,9 @@ export function WebsiteInventory() {
                 )}
 
                 {verifyMethod === 'DNS_TXT' && (
-                  <div className="space-y-3 rounded-xl border border-white/10 bg-zinc-900/50 p-4">
-                    <p className="text-xs text-zinc-300 leading-relaxed">
-                      Add a TXT record in your DNS provider (custom domains only — not available on shared <code className="rounded bg-white/10 px-1 py-0.5 font-mono text-[11px] text-zinc-100">*.vercel.app</code> subdomains).
+                  <div className="space-y-3 rounded-xl border border-veltrix-borderStrong bg-slate-900/50 p-4">
+                    <p className="text-xs text-slate-300 leading-relaxed">
+                      Add a TXT record in your DNS provider (custom domains only — not available on shared <code className="rounded bg-white/10 px-1 py-0.5 font-mono text-[11px] text-slate-100">*.vercel.app</code> subdomains).
                     </p>
                     {copyField('Host / Name', dnsHost, 'dns-host')}
                     {copyField('Value / Target', dnsValue, 'dns-val')}
@@ -854,11 +854,11 @@ export function WebsiteInventory() {
               </div>
 
               {/* Sticky Footer */}
-              <div className="flex shrink-0 items-center justify-end gap-2.5 border-t border-white/10 bg-black/30 px-6 py-3.5">
+              <div className="flex shrink-0 flex-wrap items-center justify-end gap-2.5 border-t border-veltrix-borderStrong bg-veltrix-chrome px-6 py-3.5">
                 <button
                   type="button"
                   onClick={closeModal}
-                  className="rounded-lg border border-white/10 px-4 py-2 text-xs font-medium text-zinc-300 hover:bg-white/5 hover:text-white transition-colors"
+                  className="rounded-lg border border-veltrix-borderStrong px-4 py-2 text-xs font-medium text-slate-300 hover:bg-white/5 hover:text-white transition-colors"
                 >
                   Cancel
                 </button>
@@ -873,7 +873,7 @@ export function WebsiteInventory() {
                       ? handleCreateGithubPr()
                       : handleVerify(verifyMethod)
                   }
-                  className="inline-flex items-center justify-center gap-2 rounded-lg bg-emerald-400 px-4 py-2 text-xs font-semibold text-zinc-950 hover:bg-emerald-300 disabled:opacity-60 transition-colors"
+                  className="inline-flex items-center justify-center gap-2 rounded-lg bg-white px-4 py-2 text-xs font-semibold text-veltrix-inverse hover:bg-white/90 disabled:opacity-60 transition-colors"
                 >
                   {isVerifying && <RefreshCw className="h-3.5 w-3.5 animate-spin" />}
                   <span>
@@ -892,7 +892,7 @@ export function WebsiteInventory() {
                 </button>
               </div>
             </div>
-          </div>
+          </Overlay>
         );
       })()}
     </div>

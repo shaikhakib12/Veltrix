@@ -20,6 +20,8 @@ import {
   EmptyState,
 } from '../components/ui/primitives';
 import type { Tone } from '../lib/format';
+import { Overlay } from '../components/ui/Overlay';
+import { useAuth } from '../features/auth/AuthProvider';
 
 const PAGE_SIZE = 50;
 
@@ -35,6 +37,9 @@ type StatusTab = (typeof STATUS_TABS)[number]['key'];
 
 export function ScansPage() {
   const queryClient = useQueryClient();
+  const { can } = useAuth();
+  const canManage = can(['SUPER_ADMIN', 'ORG_ADMIN', 'SECURITY_ANALYST']);
+  const canAudit = can(['SUPER_ADMIN', 'ORG_ADMIN']);
   const [activeTab, setActiveTab] = useState<StatusTab>('ALL');
   const [cursorStack, setCursorStack] = useState<Array<string | undefined>>([undefined]);
   const [showLaunchModal, setShowLaunchModal] = useState(false);
@@ -59,9 +64,11 @@ export function ScansPage() {
   } = useQuery({
     queryKey: ['scans', { status: statusFilter, cursor, limit: PAGE_SIZE }],
     queryFn: () => fetchScans({ status: statusFilter, cursor, limit: PAGE_SIZE }),
+    refetchInterval: query => query.state.data?.items.some(job =>
+      job.status === 'QUEUED' || job.status === 'RUNNING') ? 5000 : false,
   });
 
-  const { data: websitesRes, isLoading: sitesLoading, refetch: refetchSites } = useQuery({
+  const { data: websitesRes, isLoading: sitesLoading, error: sitesError, refetch: refetchSites } = useQuery({
     queryKey: ['websites'],
     queryFn: () => fetchWebsites(),
   });
@@ -93,14 +100,13 @@ export function ScansPage() {
 
   const scans = scansPage?.items || [];
   const nextCursor = scansPage?.nextCursor;
-  const totalShownOrMatched = scansPage?.total ?? scans.length;
 
   const sites = websitesRes?.sites || [];
   const selectedSite = sites.find((s) => s.siteId === selectedSiteId);
   const isSiteVerified = selectedSite ? selectedSite.status === 'VERIFIED' && !selectedSite.scanBlocked : false;
 
   const runningCount = scans.filter((s) => s.status === 'RUNNING').length;
-  const verifiedSitesCount = sites.filter((s) => s.status === 'VERIFIED').length;
+  const verifiedSitesCount = sites.filter((s) => s.status === 'VERIFIED' && !s.scanBlocked).length;
   const blockedSitesCount = sites.filter((s) => s.status !== 'VERIFIED' || s.scanBlocked).length;
 
   const handleTabChange = (tab: StatusTab) => {
@@ -166,7 +172,7 @@ export function ScansPage() {
             Vulnerability Scans & Scope Verification
           </h1>
           <p className="text-xs text-slate-400">
-            Authorized automated web security audits, SSRF-safe crawlers, and vulnerability probes
+            Review progress, completed assessments and any checks that were skipped.
           </p>
         </div>
 
@@ -188,6 +194,8 @@ export function ScansPage() {
             variant="primary"
             size="sm"
             icon={Play}
+            disabled={!canManage}
+            title={canManage ? undefined : 'Requires analyst or administrator access'}
             onClick={() => {
               setShowLaunchModal(true);
               setFormError(null);
@@ -203,10 +211,10 @@ export function ScansPage() {
         <ShieldCheck className="h-5 w-5 text-cyan-400 shrink-0 mt-0.5" />
         <div className="text-xs space-y-1">
           <div className="font-semibold text-cyan-200">
-            Phase 8 Backend Scan Engine Connected
+            Scan history · {scansError ? 'Unavailable' : scansLoading ? 'Connecting' : 'Connected'}
           </div>
           <div className="text-slate-300">
-            Active probes, SSRF-safe crawlers, and passive vulnerability detectors are wired with strict domain authorization enforcement. Active probing runs only for server-approved endpoint prefixes.
+            Only verified sites are eligible. Active checks are limited to paths approved by the server.
           </div>
         </div>
       </div>
@@ -228,6 +236,10 @@ export function ScansPage() {
 
         {sitesLoading ? (
           <LoadingPanel rows={2} />
+        ) : sitesError ? (
+          <div role="alert" className="text-xs text-rose-300">
+            Unable to load website assets. Use Refresh to try again.
+          </div>
         ) : sites.length === 0 ? (
           <div className="text-xs text-slate-500 italic py-2">No website assets registered in this organization.</div>
         ) : (
@@ -237,14 +249,14 @@ export function ScansPage() {
               return (
                 <div
                   key={site.siteId}
-                  className="p-3 rounded-lg bg-slate-950 border border-slate-800 flex items-center justify-between gap-2"
+                  className="p-3 rounded-lg bg-slate-950 border border-slate-800 flex flex-wrap items-center justify-between gap-2"
                 >
                   <div className="min-w-0">
                     <div className="flex items-center gap-2 flex-wrap">
                       <span className="font-semibold text-white text-xs truncate">{site.name}</span>
                       <span className="font-mono text-[11px] text-cyan-400 truncate">{site.primaryDomain}</span>
                     </div>
-                    <div className="flex items-center gap-2 mt-1">
+                    <div className="flex flex-wrap items-center gap-2 mt-1">
                       <span className="text-[10px] text-slate-500 font-mono">{site.environment}</span>
                       <Badge tone={eligible ? 'success' : 'critical'}>
                         {site.status}
@@ -252,11 +264,12 @@ export function ScansPage() {
                     </div>
                   </div>
 
-                  <div className="shrink-0">
+                  {canManage && <div className="shrink-0">
                     {eligible ? (
                       <button
                         type="button"
                         onClick={() => {
+                          setFormError(null);
                           setSelectedSiteId(site.siteId);
                           setShowLaunchModal(true);
                         }}
@@ -270,7 +283,7 @@ export function ScansPage() {
                         Verification Gate
                       </span>
                     )}
-                  </div>
+                  </div>}
                 </div>
               );
             })}
@@ -284,7 +297,7 @@ export function ScansPage() {
           <div className="text-slate-400 text-xs">
             {activeTab === 'ALL' ? 'Scans (This Page)' : `${activeTab} Scans (Page)`}
           </div>
-          <div className="text-xl font-bold font-mono text-white mt-0.5">{totalShownOrMatched}</div>
+          <div className="text-xl font-bold font-mono text-white mt-0.5">{scans.length}</div>
         </Card>
         <Card className="p-3">
           <div className="text-cyan-400 text-xs">Active on Page</div>
@@ -335,8 +348,11 @@ export function ScansPage() {
                 {abortError || (scansError instanceof Error ? scansError.message : 'Failed to load scans.')}
               </span>
             </div>
-            <Button variant="secondary" size="sm" onClick={() => refetchScans()}>
-              Retry
+            <Button variant="secondary" size="sm" onClick={() => {
+              setAbortError(null);
+              refetchScans();
+            }}>
+              {abortError ? 'Refresh status' : 'Retry'}
             </Button>
           </div>
         )}
@@ -348,24 +364,29 @@ export function ScansPage() {
             icon={ScanLine}
             title="No Scans Found"
             description={
-              activeTab === 'ALL'
+              !canManage ? 'No scans match this view.' : activeTab === 'ALL'
                 ? 'Launch your first authorized vulnerability scan against a verified website.'
                 : `No ${activeTab.toLowerCase()} scans found in this organization.`
             }
-            action={
-              <Button variant="primary" size="sm" icon={Play} onClick={() => setShowLaunchModal(true)}>
+            action={canManage && (
+              <Button variant="primary" size="sm" icon={Play} onClick={() => {
+                setFormError(null);
+                setShowLaunchModal(true);
+              }}>
                 Launch Scan
               </Button>
-            }
+            )}
           />
         )}
 
         <div className="space-y-3">
           {scans.map((scan) => {
             const tone = getStageTone(scan.status);
+            const stage = scan.status === 'COMPLETED' ? 4 : scan.status === 'QUEUED' ? -1 :
+              { DISCOVERY: 0, CRAWL: 1, PASSIVE_EVALUATION: 2, ACTIVE_PROBING: 2, REPORT_GENERATION: 3 }[scan.currentStage];
             return (
               <Card key={scan.scanId} className="p-4 space-y-3">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
                   <div className="flex items-center gap-3 min-w-0">
                     <div className="flex flex-col items-center justify-center h-10 w-10 shrink-0 rounded-lg bg-cyan-500/10 border border-cyan-500/20 font-mono font-bold text-cyan-400">
                       <ScanLine className="h-5 w-5" />
@@ -373,18 +394,18 @@ export function ScansPage() {
 
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
-                        <span className="font-bold text-white truncate">{scan.scanId}</span>
+                        <span className="break-all font-sans text-base font-semibold text-white">{scan.targetDomain}</span>
                         <Badge tone={tone}>{scan.status}</Badge>
                         <span className="text-slate-400">Profile: {scan.profile}</span>
                       </div>
                       <div className="text-sm font-semibold text-slate-200 mt-0.5 truncate">
-                        Target: <span className="font-mono text-cyan-300">{scan.targetDomain}</span>
+                        <span className="font-mono text-xs text-slate-300">{scan.scanId}</span>
                       </div>
                     </div>
                   </div>
 
                   <div className="flex items-center gap-3 shrink-0">
-                    {scan.status === 'RUNNING' && (
+                    {canManage && scan.status === 'RUNNING' && (
                       <Button
                         variant="danger"
                         size="sm"
@@ -401,22 +422,42 @@ export function ScansPage() {
                   </div>
                 </div>
 
-                {scan.error && (
-                  <div className="rounded-lg border border-rose-500/30 bg-rose-950/30 px-3 py-2 text-[11px] font-mono text-rose-300">
-                    Error: {scan.error}
-                  </div>
-                )}
+                <div className="flex flex-wrap gap-x-5 gap-y-2 border-y border-slate-800 py-3 text-xs tabular-nums">
+                  <span>Duration · {scan.durationSeconds != null ? scan.durationSeconds + 's' : '—'}</span>
+                  <span>Pages crawled · {scan.metrics?.pagesCrawled ?? '—'}</span>
+                  <span>Requests sent · {scan.metrics?.requestsSent ?? '—'}</span>
+                </div>
 
-                {scan.metrics?.activeProbingSkipped && (
-                  <div className="rounded-lg border border-amber-500/30 bg-amber-950/20 px-3 py-2 text-[11px] text-amber-200">
-                    Active probing skipped ({scan.metrics.activeProbingSkipped}): configure server-approved endpoint prefixes on this website asset to enable active checks.
-                  </div>
+                {scan.error && (
+                  <section className="space-y-1 rounded-md border border-rose-500/30 bg-rose-950 p-3 text-xs text-rose-300">
+                    <h3 className="font-semibold">Assessment error</h3>
+                    <p className="whitespace-pre-wrap break-words font-mono [overflow-wrap:anywhere]">{scan.error}</p>
+                  </section>
                 )}
+                {scan.metrics?.activeProbingSkipped && (
+                  <details className="rounded-md border border-slate-800 bg-veltrix-subtle p-3 text-xs">
+                    <summary className="cursor-pointer text-sky-300" title="Only server-approved paths can receive active checks.">
+                      {scan.metrics.activeProbingSkipped === 'EMPTY_OR_ABSENT_ALLOWLIST'
+                        ? 'Active checks skipped · No approved paths for this site'
+                        : 'Active checks skipped · View details'}
+                    </summary>
+                    <p className="mt-2">Passive checks can still run. Active checks require explicit approval for specific paths.</p>
+                    <code className="break-all">{scan.metrics.activeProbingSkipped}</code>
+                  </details>
+                )}
+                <ol aria-label="Scan stages" className="flex flex-wrap gap-2 text-xs">
+                  {['Recon', 'Crawl', 'Passive checks', 'Evidence', 'Complete'].map((step, index) => {
+                    return <li key={step} aria-current={index === stage ? 'step' : undefined}
+                      className={index < stage ? 'text-emerald-300' : index === stage ? 'font-semibold text-white' : 'text-slate-400'}>
+                      {index > 0 && <span aria-hidden className="mr-2">→</span>}{step}
+                    </li>;
+                  })}
+                </ol>
 
                 {/* Progress bar */}
                 <div className="space-y-1.5 pt-1 font-mono text-[11px]">
-                  <div className="flex justify-between text-slate-400">
-                    <span>Stage: <strong className="text-white">{formatStage(scan.currentStage)}</strong></span>
+                  <div className="flex flex-wrap justify-between gap-2 text-slate-300">
+                    <span>Stage: <strong className="text-white">{scan.status === 'COMPLETED' ? 'Complete' : scan.status === 'QUEUED' ? 'Queued' : formatStage(scan.currentStage)}</strong></span>
                     <span>{scan.progressPercent}%</span>
                   </div>
                   <div className="w-full h-1.5 rounded-full bg-slate-950 overflow-hidden border border-slate-800">
@@ -467,13 +508,8 @@ export function ScansPage() {
 
       {/* Launch Scan Modal */}
       {showLaunchModal && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="launch-scan-title"
-        >
-          <div className="w-full max-w-lg rounded-2xl border border-slate-800 bg-slate-900 shadow-2xl p-6 space-y-4">
+        <Overlay label="Launch vulnerability scan" onClose={() => setShowLaunchModal(false)}>
+          <div className="w-full rounded-2xl border border-slate-800 bg-slate-900 shadow-2xl p-6 space-y-4">
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <div id="launch-scan-title" className="flex items-center gap-2 text-white font-bold text-base">
                 <Play className="h-5 w-5 text-cyan-400" />
@@ -572,6 +608,7 @@ export function ScansPage() {
                       type="radio"
                       name="profile"
                       value="FULL_AUDIT"
+                      disabled={!canAudit}
                       checked={selectedProfile === 'FULL_AUDIT'}
                       onChange={() => setSelectedProfile('FULL_AUDIT')}
                       className="mt-0.5"
@@ -641,7 +678,7 @@ export function ScansPage() {
               </div>
             </form>
           </div>
-        </div>
+        </Overlay>
       )}
     </div>
   );

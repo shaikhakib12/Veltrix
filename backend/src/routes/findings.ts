@@ -29,6 +29,8 @@ export interface FindingRecord {
   curlReproduction: string;
   remediation: string;
   discoveredAt: string;
+  updatedAt?: string;
+  updatedBy?: string;
   evidenceDigest?: string;
   justification?: string;
   isSimulated?: boolean;
@@ -163,6 +165,8 @@ function mapProcessedFindingToRecord(f: AssessmentFindingEvidence | any): Findin
     curlReproduction: f.curlReproduction || `curl -i '${f.targetUrl}'`,
     remediation: f.remediation,
     discoveredAt: f.discoveredAt,
+    updatedAt: f.updatedAt,
+    updatedBy: f.updatedBy,
     evidenceDigest: f.sha256Digest,
     justification: f.justification || (f.observationDetails as any)?.justification,
     isSimulated: false,

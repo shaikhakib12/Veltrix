@@ -189,6 +189,8 @@ export interface FindingDetail {
   curlReproduction: string;
   remediation: string;
   discoveredAt: string;
+  updatedAt?: string;
+  updatedBy?: string;
   evidenceDigest?: string;
   justification?: string;
   isSimulated?: boolean;

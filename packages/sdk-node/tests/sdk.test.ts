@@ -4,6 +4,28 @@ import request from 'supertest';
 import { VeltrixClient, veltrixMiddleware, RingBuffer, DataSanitizer } from '../src/index.js';
 
 describe('Veltrix Node.js SDK & Express Middleware (TASK-604)', () => {
+  it('rejects invalid capacities and retry counts before enqueueing', () => {
+    expect(() => new RingBuffer(0)).toThrow(RangeError);
+    expect(() => new RingBuffer(-1)).toThrow(RangeError);
+    expect(() => new RingBuffer(1, NaN)).toThrow(RangeError);
+    expect(() => new VeltrixClient({ apiKey: 'test', orgId: 'demo', maxRetries: -1 })).toThrow(RangeError);
+  });
+
+  it('respects manual flush mode and uses the local API port by default', async () => {
+    vi.useFakeTimers();
+    try {
+      const fetcher = vi.fn(async () => new Response(null, { status: 202 }));
+      const client = new VeltrixClient({ apiKey: 'test', orgId: 'demo', bufferFlushIntervalMs: 0, fetcher });
+      client.recordAuthEvent({}, { success: true });
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(fetcher).not.toHaveBeenCalled();
+      await client.close();
+      expect(fetcher).toHaveBeenCalledWith('http://localhost:4000/api/v1/events', expect.any(Object));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   describe('1. RingBuffer Bounded Capacity & Drop-Oldest Policy', () => {
     it('enforces maximum item limit and drops oldest item upon overflow', () => {
       const buffer = new RingBuffer(3, 1024 * 1024);

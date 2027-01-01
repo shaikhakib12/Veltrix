@@ -6,6 +6,22 @@ import { FindingsPage } from '../src/pages/FindingsPage';
 import { AuthProvider } from '../src/features/auth/AuthProvider';
 
 describe('FindingsPage Component (TASK-5)', () => {
+  it('keeps pagination available for an empty page with a continuation cursor', () => {
+    const qc = new QueryClient();
+    qc.setQueryData(['findings', { limit: 50 }], { items: [], total: 0, nextCursor: 'more' });
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={qc}>
+        <AuthProvider>
+          <MemoryRouter>
+            <FindingsPage />
+          </MemoryRouter>
+        </AuthProvider>
+      </QueryClientProvider>
+    );
+    expect(html).toContain('Next');
+    expect(html).toContain('Previous');
+  });
+
   it('renders live findings from query cache with Phase 8 rule badges, confidence tags, and CWE ratings', () => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 

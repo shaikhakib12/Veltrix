@@ -779,7 +779,11 @@ describe('Phase 8: Hardened Safe HTTP Transport Layer (TASK-802)', () => {
     });
 
     it('rejects caller-supplied Host header that does not match validated target authority', async () => {
-      const client = new SafeHttpClient();
+      const client = new SafeHttpClient({
+        dnsResolver: new DnsResolver({
+          lookupFn: async () => [{ address: '93.184.216.34', family: 4 }],
+        }),
+      });
       const context = await createAuthorizedScanScopeContext({
         orgId: 'org-1',
         scanId: 'scan-1',
