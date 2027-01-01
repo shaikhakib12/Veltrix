@@ -15,6 +15,7 @@ import {
   EvidenceReplayRegistry,
   MAX_EVIDENCE_AGE_MS,
 } from './replay-registry.js';
+import { SupabaseReplayRegistry } from './supabase-replay-registry.js';
 
 export {
   type IReplayRegistry,
@@ -185,17 +186,22 @@ export class InternalEvidenceAuthority {
     if (this.isProduction) {
       if (config?.replayRegistry) {
         // Explicitly injected MemoryReplayRegistry MUST be rejected in production
-        if (!(config.replayRegistry instanceof DynamoDBReplayRegistry)) {
+        if (
+          !(config.replayRegistry instanceof DynamoDBReplayRegistry) &&
+          !(config.replayRegistry instanceof SupabaseReplayRegistry)
+        ) {
           throw new Error(
-            'FATAL_REGISTRY_CONFIG_ERROR: Injected MemoryReplayRegistry is prohibited in production mode. Arbitrary or in-memory replay registry injection is prohibited in production mode. Production strictly requires DynamoDBReplayRegistry.'
+            'FATAL_REGISTRY_CONFIG_ERROR: Injected MemoryReplayRegistry is prohibited in production mode. Arbitrary or in-memory replay registry injection is prohibited in production mode. Production strictly requires DynamoDBReplayRegistry or SupabaseReplayRegistry.'
           );
         }
         this.replayRegistry = config.replayRegistry;
+      } else if (process.env.STORAGE_MODE === 'supabase') {
+        this.replayRegistry = new SupabaseReplayRegistry();
       } else {
         // Missing or incorrect STORAGE_MODE must not activate memory fallback
         if (process.env.STORAGE_MODE && process.env.STORAGE_MODE !== 'aws') {
           throw new Error(
-            `FATAL_REGISTRY_CONFIG_ERROR: Invalid STORAGE_MODE '${process.env.STORAGE_MODE}' in production. Memory fallback is prohibited; must use 'aws'.`
+            `FATAL_REGISTRY_CONFIG_ERROR: Invalid STORAGE_MODE '${process.env.STORAGE_MODE}' in production. Memory fallback is prohibited; must use 'aws' or 'supabase'.`
           );
         }
 
@@ -213,6 +219,8 @@ export class InternalEvidenceAuthority {
       // Local development and isolated tests can continue using memory
       if (config?.replayRegistry) {
         this.replayRegistry = config.replayRegistry;
+      } else if (process.env.STORAGE_MODE === 'supabase') {
+        this.replayRegistry = new SupabaseReplayRegistry();
       } else if (
         process.env.STORAGE_MODE === 'aws' ||
         Boolean(process.env.DYNAMODB_REPLAY_TABLE)
@@ -816,8 +824,12 @@ export async function initializeDefaultInternalEvidenceAuthority(
   } catch (err) {
     if (isProduction) {
       console.error('[VELTRIX-SECURITY] Failed to load secrets in production:', err);
+      const sourceLabel =
+        process.env.STORAGE_MODE === 'supabase'
+          ? 'from environment'
+          : 'from Secrets Manager';
       throw new Error(
-        `FATAL_KEY_CONFIG_ERROR: Failed to load secrets from Secrets Manager in production: ${(err as Error).message}`
+        `FATAL_KEY_CONFIG_ERROR: Failed to load secrets ${sourceLabel} in production: ${(err as Error).message}`
       );
     }
     throw err;

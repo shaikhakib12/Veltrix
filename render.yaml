@@ -6,11 +6,11 @@ services:
   - type: web
     name: veltrix-backend
     runtime: node
-    plan: starter
+    plan: free # Free tier (sleeps after ~15 min idle; upgrade to 'starter' for always-on)
     region: frankfurt # Closest Render region to Supabase eu-west-1
     branch: main
     healthCheckPath: /ready
-    buildCommand: npm ci && npm run build --workspace=@veltrix/shared && npm run build --workspace=@veltrix/backend
+    buildCommand: npm ci --include=dev && npm run build --workspace=@veltrix/shared && npm run build --workspace=@veltrix/backend
     startCommand: npm run start --workspace=@veltrix/backend
     envVars:
       - key: NODE_VERSION
@@ -48,4 +48,8 @@ services:
       - key: SUPABASE_JWT_SECRET
         sync: false # Optional: only if legacy HS256 JWT signing is active
       - key: CURSOR_SIGNING_SECRET
-        sync: false # Generate fresh random >=32-char secret (distinct from JWT secret)
+        generateValue: true # Random >=32-char secret distinct from JWT secret
+      - key: VELTRIX_EVIDENCE_SIGNING_KEY
+        generateValue: true # 256-bit HMAC key for evidence authority in Supabase prod mode
+      - key: VELTRIX_AUTH_CORE_SCANNER
+        generateValue: true # Internal service token for core-scanner:active-audit verifier

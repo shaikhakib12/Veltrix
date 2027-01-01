@@ -12,6 +12,8 @@ import { SupabaseStore } from '../src/storage/supabase-store.js';
 import { SupabaseEvidenceStorage } from '../src/storage/supabase-evidence-storage.js';
 import { getStorage, resetStorageForTesting } from '../src/storage/index.js';
 import { SupabaseReplayRegistry } from '../src/detection/supabase-replay-registry.js';
+import { SecretLoader } from '../src/auth/secret-loader.js';
+import { InternalEvidenceAuthority } from '../src/detection/evidence-authority.js';
 import { BackgroundJobWorker, type BackgroundJobRecord } from '../src/workers/job-worker.js';
 import { signCursor, computeFilterHash } from '../src/utils/cursor.js';
 import { convertDynamoExportToSql } from '../../scripts/migrate-aws-to-supabase.mjs';
@@ -800,5 +802,34 @@ describe('Supabase Mode Wiring, Readiness, SQL Audit & Migration Converter', () 
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('SecretLoader & InternalEvidenceAuthority work in production STORAGE_MODE=supabase without AWS Secrets Manager and fail closed if keys are missing', async () => {
+    process.env.NODE_ENV = 'production';
+    process.env.STORAGE_MODE = 'supabase';
+    process.env.SUPABASE_URL = SUPABASE_URL;
+    process.env.SUPABASE_SECRET_KEY = SECRET_KEY;
+    delete process.env.VELTRIX_EVIDENCE_SIGNING_KEY;
+    delete process.env.VELTRIX_AUTH_CORE_SCANNER;
+
+    const loader = new SecretLoader({ strictEnforcement: true });
+    await expect(loader.loadSecrets(true)).rejects.toThrow(/VELTRIX_EVIDENCE_SIGNING_KEY/);
+
+    process.env.VELTRIX_EVIDENCE_SIGNING_KEY = 'a'.repeat(64);
+    await expect(loader.loadSecrets(true)).rejects.toThrow(/VELTRIX_AUTH_CORE_SCANNER/);
+
+    process.env.VELTRIX_AUTH_CORE_SCANNER = 'scanner-service-token-min-32-chars-entropy';
+    const loaded = await loader.loadSecrets(true);
+    expect(loaded.signingKey).toBe('a'.repeat(64));
+    expect(loaded.serviceCredentials['core-scanner:active-audit']).toEqual([
+      'scanner-service-token-min-32-chars-entropy',
+    ]);
+
+    const authority = new InternalEvidenceAuthority({
+      signingKey: loaded.signingKey,
+      serviceCredentials: loaded.serviceCredentials,
+      strictEnforcement: true,
+    });
+    expect(authority.getReplayRegistry()).toBeInstanceOf(SupabaseReplayRegistry);
   });
 });
