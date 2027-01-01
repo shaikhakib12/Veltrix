@@ -17,52 +17,9 @@ import {
 import { useAuth } from '../features/auth/AuthProvider';
 import { seedDemoData } from '../lib/api/endpoints';
 import { Card, Badge, Button } from '../components/ui/primitives';
+import { TeamManagementCard } from '../components/TeamManagementCard';
 
 type SettingsTab = 'ORGANIZATION' | 'RBAC_TEAM' | 'DEMO_CONTROLLER';
-
-interface TeamMember {
-  userId: string;
-  name: string;
-  email: string;
-  role: 'ORG_ADMIN' | 'SECURITY_ANALYST' | 'AUDITOR' | 'READ_ONLY_VIEWER';
-  status: 'ACTIVE' | 'INVITED';
-  lastLogin: string;
-}
-
-const DEFAULT_TEAM: TeamMember[] = [
-  {
-    userId: 'usr-admin-01',
-    name: 'Sarah Connor',
-    email: 'admin@cyberdefend.corp',
-    role: 'ORG_ADMIN',
-    status: 'ACTIVE',
-    lastLogin: 'Just now',
-  },
-  {
-    userId: 'usr-analyst-02',
-    name: 'Alice Johnson',
-    email: 'analyst@cyberdefend.corp',
-    role: 'SECURITY_ANALYST',
-    status: 'ACTIVE',
-    lastLogin: '10 mins ago',
-  },
-  {
-    userId: 'usr-auditor-03',
-    name: 'Marcus Vance',
-    email: 'auditor@cyberdefend.corp',
-    role: 'AUDITOR',
-    status: 'ACTIVE',
-    lastLogin: '2 hours ago',
-  },
-  {
-    userId: 'usr-viewer-04',
-    name: 'Elena Rostova',
-    email: 'viewer@cyberdefend.corp',
-    role: 'READ_ONLY_VIEWER',
-    status: 'ACTIVE',
-    lastLogin: '1 day ago',
-  },
-];
 
 const RBAC_CAPABILITIES = [
   { capability: 'View Telemetry & Incident Queues', admin: true, analyst: true, auditor: true, viewer: true },
@@ -328,48 +285,8 @@ export function SettingsPage({ initialTab = 'ORGANIZATION' }: { initialTab?: Set
               </div>
             </Card>
 
-            {/* Team Members List */}
-            <Card className="lg:col-span-2 p-5 space-y-4">
-              <div className="flex items-center justify-between border-b border-slate-800 pb-2">
-                <h2 className="text-sm font-bold text-white flex items-center gap-2">
-                  <Users className="h-4 w-4 text-cyan-400" />
-                  Team Members Directory
-                </h2>
-                <span className="text-xs text-slate-400 font-mono">{DEFAULT_TEAM.length} Users</span>
-              </div>
-
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead className="text-[10px] uppercase font-mono text-slate-500 border-b border-slate-800">
-                    <tr>
-                      <th className="pb-2">Name &amp; Email</th>
-                      <th className="pb-2">Assigned Role</th>
-                      <th className="pb-2">Status</th>
-                      <th className="pb-2 text-right">Last Login</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-800/60 font-mono text-slate-300">
-                    {DEFAULT_TEAM.map((member) => (
-                      <tr key={member.userId}>
-                        <td className="py-2.5">
-                          <div className="font-semibold text-white font-sans">{member.name}</div>
-                          <div className="text-[11px] text-slate-400">{member.email}</div>
-                        </td>
-                        <td className="py-2.5 font-sans">
-                          <Badge tone="info">{member.role}</Badge>
-                        </td>
-                        <td className="py-2.5 font-sans">
-                          <Badge tone="success">{member.status}</Badge>
-                        </td>
-                        <td className="py-2.5 text-right text-slate-400 font-sans">
-                          {member.lastLogin}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </Card>
+            {/* Live Team Members Directory & In-App User Provisioning */}
+            <TeamManagementCard currentUserId={user?.userId} currentRole={currentRole} />
           </div>
 
           {/* Role-Based Access Control (RBAC) Matrix */}
