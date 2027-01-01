@@ -81,6 +81,7 @@ export interface AuthorizedScanScopeContext {
   readonly excludedPaths?: string[];
   readonly allowedPorts?: number[];
   readonly allowedMethods?: string[];
+  readonly allowedEndpointPrefixes?: readonly string[];
 }
 
 export type RequestAuthorizationContext =
@@ -180,6 +181,11 @@ export interface DnsResolverInterface {
   resolve(hostname: string, options?: { timeoutMs?: number; signal?: AbortSignal }): Promise<ValidatedDnsResolution>;
 }
 
+export interface RateLimiterInterface {
+  acquire(signal?: AbortSignal): Promise<void>;
+  reportBackoff(retryAfterSeconds?: number): void;
+}
+
 export interface SocketConnectorInterface {
   connect(options: { host: string; port: number }): net.Socket;
   connectTls(options: tls.ConnectionOptions): tls.TLSSocket;
@@ -196,6 +202,7 @@ export interface SafeHttpRequestOptions {
   maxRedirects?: number; // 0 for verification; max 5 for scanning
   signal?: AbortSignal; // Cancellation / emergency abort signal
   context: RequestAuthorizationContext;
+  rateLimiter?: RateLimiterInterface;
   allowLoopbackForTesting?: boolean; // Allowed strictly in unit test harnesses
 }
 

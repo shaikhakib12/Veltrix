@@ -312,6 +312,7 @@ export const WebsiteCreateRequestSchema = z.object({
   environment: WebsiteEnvironmentSchema.default('PRODUCTION'),
   riskTier: RiskTierSchema.default('MEDIUM'),
   tags: z.array(z.string().min(1).max(50)).default([]),
+  approvedEndpointPrefixes: z.array(z.string().regex(/^\/[a-zA-Z0-9_\-\/.%]*$/, "Prefix must be a valid path starting with /")).optional(),
 }).strict().refine(
   (data) => {
     const base = getBaseDomain(data.primaryDomain);
@@ -331,6 +332,7 @@ export const WebsiteUpdateRequestSchema = z.object({
   environment: WebsiteEnvironmentSchema.optional(),
   riskTier: RiskTierSchema.optional(),
   tags: z.array(z.string().min(1).max(50)).optional(),
+  approvedEndpointPrefixes: z.array(z.string().regex(/^\/[a-zA-Z0-9_\-\/.%]*$/, "Prefix must be a valid path starting with /")).optional(),
 }).strict().refine(
   (data) => {
     if (!data.approvedSubdomains) return true;

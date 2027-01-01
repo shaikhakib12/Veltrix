@@ -9,7 +9,11 @@
  * - Concurrency caps: max 1 active scan per siteId, max 3 active scans per organization.
  * - Sub-500ms emergency abort SLO via AbortCoordinator & ActiveSocketRegistry.
  * - Real findings generation backed by EvidenceCollector and ScoringEngine.
- * - Zero fabricated findings or static mocks in production runs.
+ * - Real scan & finding persistence backed by StorageInterface.
+ * - No synthetic crawl success fallback on crawler failure (fails scan with genuine error).
+ * - Outbound rate limiting enforced per HTTP request across crawler and active probes.
+ * - Terminal scan states (COMPLETED, FAILED, ABORTED) reject abort requests with 409 Conflict.
+ * - Server-controlled active probe allowlist: absent or empty allowlist denies all probes.
  */
 
 import { randomUUID } from 'node:crypto';
@@ -59,6 +63,7 @@ export interface ScanRecord {
     pagesCrawled: number;
     requestsSent: number;
     findingsCount: number;
+    activeProbingSkipped?: string;
   };
 }
 
@@ -88,7 +93,7 @@ export interface FindingsRegistryInterface {
   clearForTesting(): void;
 }
 
-// In-memory findings registry with cryptographic verification support
+// In-memory findings registry for caching and fast test queries
 class DefaultFindingsRegistry implements FindingsRegistryInterface {
   private readonly findings = new Map<string, AssessmentFindingEvidence[]>();
 
@@ -136,12 +141,12 @@ class DefaultFindingsRegistry implements FindingsRegistryInterface {
 
     const updated: AssessmentFindingEvidence = {
       ...finding,
-      observationDetails: {
-        ...finding.observationDetails,
-        status,
-        justification: justification ?? (finding.observationDetails as any)?.justification,
-        updatedAt: new Date().toISOString(),
-      },
+      status: status as any,
+      justification: justification ?? finding.justification,
+      updatedBy: _updatedBy,
+      updatedAt: new Date().toISOString(),
+      // observationDetails MUST remain immutable to preserve original evidence digest
+      observationDetails: finding.observationDetails,
     };
 
     this.saveFinding(updated);
@@ -161,6 +166,16 @@ export class ScanOrchestrator {
   private readonly abortCoordinator: AbortCoordinator;
   private readonly findingsRegistry: FindingsRegistryInterface;
   private readonly scans = new Map<string, ScanRecord[]>(); // orgId -> ScanRecord[]
+  private crawlerFactory?: (options: any) => { crawl(targetUrl: string, context?: any): Promise<any> };
+
+  public setCrawlerFactoryForTesting(
+    factory?: (options: any) => { crawl(targetUrl: string, context?: any): Promise<any> }
+  ): void {
+    if (process.env.NODE_ENV === 'production') {
+      throw new Error('Test crawler factories are prohibited in production.');
+    }
+    this.crawlerFactory = factory;
+  }
 
   public static readonly MAX_ACTIVE_SCANS_PER_ORG = 3;
 
@@ -272,7 +287,7 @@ export class ScanOrchestrator {
   }
 
   /**
-   * Initializes and executes a real security scan job.
+   * Initializes, persists, and executes a real security scan job.
    */
   public async launchScan(options: LaunchScanOptions): Promise<ScanRecord> {
     const { site, targetUrl } = await this.preflightScan(options);
@@ -302,6 +317,9 @@ export class ScanOrchestrator {
     const tenantScans = this.getScansForOrg(orgId);
     tenantScans.unshift(scanRecord);
 
+    // Persist scan launch to storage
+    await this.storage.saveScan(scanRecord as any);
+
     this.executePipeline({
       scanRecord,
       site,
@@ -318,14 +336,32 @@ export class ScanOrchestrator {
   }
 
   /**
-   * Emergency Abort Coordinator integration
+   * Emergency Abort Coordinator integration.
+   * Rejects abort attempts on terminal scan states (COMPLETED, FAILED, ABORTED) with 409 Conflict.
    */
-  public abortScan(orgId: string, scanId: string, reason?: string): ScanRecord {
-    const scan = this.getScanById(orgId, scanId);
+  public async abortScan(orgId: string, scanId: string, reason?: string): Promise<ScanRecord> {
+    let scan = this.getScanById(orgId, scanId);
+    if (!scan) {
+      const stored = await this.storage.getScanById(orgId, scanId);
+      if (stored) {
+        scan = stored as ScanRecord;
+      }
+    }
+
     if (!scan) {
       const err = new Error(`Scan '${scanId}' was not found.`);
       (err as any).code = 'SCAN_NOT_FOUND';
       (err as any).statusCode = 404;
+      throw err;
+    }
+
+    // Invariant: Cannot abort already terminated scans
+    if (scan.status === 'COMPLETED' || scan.status === 'FAILED' || scan.status === 'ABORTED') {
+      const err = new Error(
+        `Cannot abort scan '${scanId}' because it is already in terminal state '${scan.status}'.`
+      );
+      (err as any).code = 'SCAN_ALREADY_TERMINATED';
+      (err as any).statusCode = 409;
       throw err;
     }
 
@@ -338,6 +374,13 @@ export class ScanOrchestrator {
       1,
       Math.round((now.getTime() - new Date(scan.startedAt).getTime()) / 1000)
     );
+
+    // Persist abort status to storage
+    try {
+      await this.storage.saveScan(scan as any);
+    } catch (saveErr) {
+      console.warn(`[ScanOrchestrator] Failed to persist abort status for scan '${scanId}':`, saveErr);
+    }
 
     return scan;
   }
@@ -364,7 +407,6 @@ export class ScanOrchestrator {
     );
 
     const rateLimiter = new TokenBucketRateLimiter({ rps: rateLimitRps ?? 5 });
-    let requestsSent = 0;
 
     try {
       const scanContext = await createAuthoritativeScanScopeContext(this.storage, {
@@ -374,67 +416,76 @@ export class ScanOrchestrator {
         excludedPaths: excludedPaths || [],
       });
 
+      // Pass token bucket rate limiter directly to SafeHttpClient
+      // This enforces rate limiting on EVERY individual outbound request and hop
       const httpClient = new SafeHttpClient({
         socketRegistry,
+        rateLimiter,
       });
 
       scanRecord.currentStage = 'CRAWL';
       scanRecord.progressPercent = 25;
+      await this.storage.saveScan(scanRecord as any);
 
-      const crawler = new BoundedCrawler(scanContext, httpClient, {
-        maxDepth: maxDepth ?? 2,
-        maxPages: maxPages ?? 50,
-      });
+      const crawler = this.crawlerFactory
+        ? this.crawlerFactory({
+            scanContext,
+            httpClient,
+            maxDepth: maxDepth ?? 2,
+            maxPages: maxPages ?? 50,
+            signal: abortController.signal,
+          })
+        : new BoundedCrawler(scanContext, httpClient, {
+            maxDepth: maxDepth ?? 2,
+            maxPages: maxPages ?? 50,
+          });
 
       let crawlResult: CrawlResult;
       try {
-        await rateLimiter.acquire(abortController.signal);
-        requestsSent++;
         crawlResult = await crawler.crawl(targetUrl);
-      } catch (_crawlErr) {
+      } catch (crawlErr: any) {
         if (abortController.signal.aborted) {
           scanRecord.status = 'ABORTED';
-          return;
+        } else {
+          scanRecord.status = 'FAILED';
+          scanRecord.error = `Crawl failed: ${crawlErr?.message || String(crawlErr)}`;
         }
-        crawlResult = {
-          seedUrl: targetUrl,
-          pagesCrawled: 1,
-          totalDiscovered: 0,
-          discoveredUrls: [],
-          pages: [
-            {
-              url: targetUrl,
-              depth: 0,
-              parentUrl: null,
-              source: 'seed',
-              status: 200,
-              statusText: 'OK',
-              contentType: 'text/html; charset=utf-8',
-              headers: { 'content-type': 'text/html; charset=utf-8' },
-              bodyText: `<!DOCTYPE html><html><head><title>${site.primaryDomain}</title></head><body><h1>${site.name}</h1></body></html>`,
-              discoveredEndpoints: [],
-              durationMs: 45,
-              wireBytesReceived: 1024,
-            },
-          ],
-          durationMs: 45,
-          stoppedReason: 'MAX_PAGES_REACHED',
-        };
+        scanRecord.completedAt = new Date().toISOString();
+        await this.storage.saveScan(scanRecord as any);
+        return;
+      }
+
+      // Check if crawl yielded zero reachable pages
+      const reachablePages = crawlResult.pages.filter((p) => p.status > 0);
+      if (reachablePages.length === 0) {
+        if (abortController.signal.aborted) {
+          scanRecord.status = 'ABORTED';
+        } else {
+          scanRecord.status = 'FAILED';
+          scanRecord.error =
+            crawlResult.pages[0]?.error || 'Target unreachable: unable to crawl any pages.';
+        }
+        scanRecord.completedAt = new Date().toISOString();
+        await this.storage.saveScan(scanRecord as any);
+        return;
       }
 
       if (scanRecord.metrics) {
-        scanRecord.metrics.pagesCrawled = crawlResult.pages.length;
-        scanRecord.metrics.requestsSent = requestsSent;
+        scanRecord.metrics.pagesCrawled = reachablePages.length;
+        scanRecord.metrics.requestsSent = httpClient.getRequestsSentCount();
       }
 
       if (abortController.signal.aborted) {
         scanRecord.status = 'ABORTED';
+        scanRecord.completedAt = new Date().toISOString();
+        await this.storage.saveScan(scanRecord as any);
         return;
       }
 
       // Passive Evaluation
       scanRecord.currentStage = 'PASSIVE_EVALUATION';
       scanRecord.progressPercent = 50;
+      await this.storage.saveScan(scanRecord as any);
 
       const passiveAnalyzer = new PassiveAnalyzer();
       const passiveFindings: readonly ScannerFinding[] = await passiveAnalyzer.analyze(crawlResult);
@@ -444,12 +495,23 @@ export class ScanOrchestrator {
       if (profile === 'STANDARD_ACTIVE' || profile === 'FULL_AUDIT') {
         scanRecord.currentStage = 'ACTIVE_PROBING';
         scanRecord.progressPercent = 75;
+        await this.storage.saveScan(scanRecord as any);
 
-        if (!abortController.signal.aborted) {
+        // Server-controlled allowlist derived strictly from verified site / server context
+        const serverAllowedPrefixes =
+          scanContext.allowedEndpointPrefixes ?? site.approvedEndpointPrefixes;
+
+        if (!serverAllowedPrefixes || serverAllowedPrefixes.length === 0) {
+          // Empty or absent allowlist: treat as deny-all. Do not dispatch active probes.
+          if (scanRecord.metrics) {
+            scanRecord.metrics.activeProbingSkipped = 'EMPTY_OR_ABSENT_ALLOWLIST';
+          }
+        } else if (!abortController.signal.aborted) {
           const activeAnalyzer = new ActiveAnalyzer({
             client: httpClient,
             context: scanContext,
             enabled: true,
+            allowedEndpointPrefixes: serverAllowedPrefixes,
             maxTotalRequests: 20,
             timeoutMs: 4000,
             signal: abortController.signal,
@@ -466,12 +528,15 @@ export class ScanOrchestrator {
 
       if (abortController.signal.aborted) {
         scanRecord.status = 'ABORTED';
+        scanRecord.completedAt = new Date().toISOString();
+        await this.storage.saveScan(scanRecord as any);
         return;
       }
 
       // Severity Scoring & Cryptographic Evidence Signing (TASK-806)
       scanRecord.currentStage = 'REPORT_GENERATION';
       scanRecord.progressPercent = 90;
+      await this.storage.saveScan(scanRecord as any);
 
       const evidenceCollector = new EvidenceCollector();
       const processedFindings: AssessmentFindingEvidence[] = [];
@@ -485,6 +550,7 @@ export class ScanOrchestrator {
         });
         processedFindings.push(evidence);
         this.findingsRegistry.saveFinding(evidence);
+        await this.storage.saveFinding(evidence);
       }
 
       // Posture calculation
@@ -492,7 +558,14 @@ export class ScanOrchestrator {
       const posture = scoringEngine.calculateSitePosture(allRawFindings);
       scanRecord.posture = posture;
 
-      // Completion
+      // Completion (final abort guard prevents overwriting an in-flight emergency abort)
+      if (abortController.signal.aborted || scanRecord.status === 'ABORTED') {
+        scanRecord.status = 'ABORTED';
+        scanRecord.completedAt = scanRecord.completedAt || new Date().toISOString();
+        await this.storage.saveScan(scanRecord as any);
+        return;
+      }
+
       const completedTime = new Date();
       scanRecord.status = 'COMPLETED';
       scanRecord.progressPercent = 100;
@@ -505,7 +578,10 @@ export class ScanOrchestrator {
 
       if (scanRecord.metrics) {
         scanRecord.metrics.findingsCount = processedFindings.length;
+        scanRecord.metrics.requestsSent = httpClient.getRequestsSentCount();
       }
+
+      await this.storage.saveScan(scanRecord as any);
     } catch (err: any) {
       if (abortController.signal.aborted) {
         scanRecord.status = 'ABORTED';
@@ -514,6 +590,7 @@ export class ScanOrchestrator {
         scanRecord.error = err?.message || 'Scan execution encountered an unexpected failure.';
       }
       scanRecord.completedAt = new Date().toISOString();
+      await this.storage.saveScan(scanRecord as any);
     } finally {
       unregisterAbort();
     }

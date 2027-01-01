@@ -158,6 +158,8 @@ Resources:
 
   ThreatIndicatorsTable:
     Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
     Properties:
       TableName: !Sub 'Veltrix-ThreatIndicators-${Environment}'
       BillingMode: PAY_PER_REQUEST
@@ -169,14 +171,14 @@ Resources:
         - AttributeName: GSI1_PK
           AttributeType: S
         - AttributeName: GSI1_SK
-          AttributeType: N
+          AttributeType: S
       KeySchema:
         - AttributeName: PK
           KeyType: HASH
         - AttributeName: SK
           KeyType: RANGE
       GlobalSecondaryIndexes:
-        - IndexName: GSI1-SeverityConfidenceIndex
+        - IndexName: GSI1-SeverityIndex
           KeySchema:
             - AttributeName: GSI1_PK
               KeyType: HASH
@@ -272,8 +274,10 @@ Resources:
 
   WebsitesTable:
     Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
     Properties:
-      TableName: !Sub 'Veltrix-Websites-${Environment}'
+      TableName: !Sub 'Veltrix-WebsiteAssets-${Environment}'
       BillingMode: PAY_PER_REQUEST
       AttributeDefinitions:
         - AttributeName: PK
@@ -303,6 +307,99 @@ Resources:
           Projection:
             ProjectionType: ALL
         - IndexName: GSI2-DomainLookup
+          KeySchema:
+            - AttributeName: GSI2_PK
+              KeyType: HASH
+            - AttributeName: GSI2_SK
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+      SSESpecification:
+        SSEEnabled: true
+
+  VulnerabilityScansTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName: !Sub 'Veltrix-VulnerabilityScans-${Environment}'
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: PK
+          AttributeType: S
+        - AttributeName: SK
+          AttributeType: S
+        - AttributeName: GSI1_PK
+          AttributeType: S
+        - AttributeName: GSI1_SK
+          AttributeType: S
+        - AttributeName: GSI2_PK
+          AttributeType: S
+        - AttributeName: GSI2_SK
+          AttributeType: S
+      KeySchema:
+        - AttributeName: PK
+          KeyType: HASH
+        - AttributeName: SK
+          KeyType: RANGE
+      GlobalSecondaryIndexes:
+        - IndexName: GSI1-SiteScans
+          KeySchema:
+            - AttributeName: GSI1_PK
+              KeyType: HASH
+            - AttributeName: GSI1_SK
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+        - IndexName: GSI2-OrgScanStatus
+          KeySchema:
+            - AttributeName: GSI2_PK
+              KeyType: HASH
+            - AttributeName: GSI2_SK
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
+      SSESpecification:
+        SSEEnabled: true
+
+  VulnerabilityFindingsTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName: !Sub 'Veltrix-VulnerabilityFindings-${Environment}'
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: PK
+          AttributeType: S
+        - AttributeName: SK
+          AttributeType: S
+        - AttributeName: GSI1_PK
+          AttributeType: S
+        - AttributeName: GSI1_SK
+          AttributeType: S
+        - AttributeName: GSI2_PK
+          AttributeType: S
+        - AttributeName: GSI2_SK
+          AttributeType: S
+      KeySchema:
+        - AttributeName: PK
+          KeyType: HASH
+        - AttributeName: SK
+          KeyType: RANGE
+      GlobalSecondaryIndexes:
+        - IndexName: GSI1-FindingTriage
+          KeySchema:
+            - AttributeName: GSI1_PK
+              KeyType: HASH
+            - AttributeName: GSI1_SK
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+        - IndexName: GSI2-ScanFindings
           KeySchema:
             - AttributeName: GSI2_PK
               KeyType: HASH
@@ -392,6 +489,8 @@ Resources:
 
   AuditArchiveBucket:
     Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
     Properties:
       BucketName: !Sub 'veltrix-audit-archive-${Environment}-${AWS::AccountId}'
       VersioningConfiguration:
@@ -603,3 +702,43 @@ Outputs:
   EvidenceServiceCredentialsSecretArn:
     Description: Secrets Manager Secret ARN for Evidence Service Credentials
     Value: !Ref EvidenceServiceCredentialsSecret
+
+  WebsiteAssetsTableName:
+    Description: DynamoDB Website Assets table (maps to DYNAMODB_WEBSITES_TABLE)
+    Value: !Ref WebsitesTable
+
+  VulnerabilityScansTableName:
+    Description: DynamoDB Vulnerability Scans table (maps to DYNAMODB_SCANS_TABLE)
+    Value: !Ref VulnerabilityScansTable
+
+  VulnerabilityFindingsTableName:
+    Description: DynamoDB Vulnerability Findings table (maps to DYNAMODB_FINDINGS_TABLE)
+    Value: !Ref VulnerabilityFindingsTable
+
+  IncidentsTableName:
+    Description: DynamoDB Incidents table (maps to DYNAMODB_INCIDENTS_TABLE)
+    Value: !Ref IncidentsTable
+
+  DetectionRulesTableName:
+    Description: DynamoDB Detection Rules table (maps to DYNAMODB_RULES_TABLE)
+    Value: !Ref DetectionRulesTable
+
+  ThreatIndicatorsTableName:
+    Description: DynamoDB Threat Indicators table (maps to DYNAMODB_INDICATORS_TABLE)
+    Value: !Ref ThreatIndicatorsTable
+
+  ResponseExecutionsTableName:
+    Description: DynamoDB Response Executions table (maps to DYNAMODB_RESPONSES_TABLE)
+    Value: !Ref ResponseExecutionsTable
+
+  AuditLogsTableName:
+    Description: DynamoDB Audit Logs table (maps to DYNAMODB_AUDIT_TABLE)
+    Value: !Ref AuditLogsTable
+
+  AuditStateTableName:
+    Description: DynamoDB Audit State table (maps to DYNAMODB_AUDIT_STATE_TABLE)
+    Value: !Ref AuditStateTable
+
+  IntegrationsTableName:
+    Description: DynamoDB Integrations table (maps to DYNAMODB_INTEGRATIONS_TABLE)
+    Value: !Ref IntegrationsTable

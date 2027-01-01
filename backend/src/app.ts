@@ -1,5 +1,6 @@
 import express from 'express';
 import cors from 'cors';
+import { randomUUID } from 'node:crypto';
 import { PLATFORM_INFO, type ApiResponse, type ApiErrorResponse } from '@veltrix/shared';
 import { createAuthRouter } from './routes/auth.js';
 import { createEventsRouter } from './routes/events.js';
@@ -18,31 +19,79 @@ import { createFindingsRouter } from './routes/findings.js';
 import { authenticate } from './middleware/auth.js';
 import { enforceTenantIsolation } from './middleware/tenant.js';
 import { requireRole } from './middleware/rbac.js';
+import { getStorage } from './storage/index.js';
+
+function getAllowedCorsOrigins(): string[] {
+  const configured = (process.env.FRONTEND_URL || '').replace(/\/$/, '');
+  const extra = (process.env.CORS_ALLOWED_ORIGINS || '')
+    .split(',')
+    .map((o) => o.trim().replace(/\/$/, ''))
+    .filter(Boolean);
+
+  const defaults =
+    process.env.NODE_ENV === 'production'
+      ? []
+      : ['http://localhost:5173', 'http://localhost:3000', 'http://127.0.0.1:5173'];
+
+  return Array.from(new Set([configured, ...extra, ...defaults].filter(Boolean)));
+}
 
 export function createApp() {
   const app = express();
+  const isProd = process.env.NODE_ENV === 'production';
 
-  // Configure CORS origin restriction with support for Vercel edge domains
-  const configuredOrigin = (process.env.FRONTEND_URL || '').replace(/\/$/, '');
-  const allowedOrigins = [
-    configuredOrigin,
-    'http://localhost:5173',
-    'http://localhost:3000',
-    'http://127.0.0.1:5173',
-  ].filter(Boolean);
+  // Explicit proxy trust configuration for accurate client IP behind ALB/API Gateway
+  const trustProxy = process.env.TRUST_PROXY;
+  if (trustProxy === 'true' || trustProxy === '1') {
+    app.set('trust proxy', 1);
+  } else if (trustProxy && /^\d+$/.test(trustProxy)) {
+    app.set('trust proxy', Number.parseInt(trustProxy, 10));
+  }
+
+  app.disable('x-powered-by');
+
+  // Correlation ID & defensive security headers
+  app.use((req, res, next) => {
+    const incomingId = req.headers['x-request-id'];
+    const requestId =
+      typeof incomingId === 'string' && /^[a-zA-Z0-9._-]{1,128}$/.test(incomingId)
+        ? incomingId
+        : randomUUID();
+    res.setHeader('X-Request-Id', requestId);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('X-DNS-Prefetch-Control', 'off');
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-site');
+    if (isProd) {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
+    next();
+  });
+
+  // Strict CORS origin validation (no wildcard *.vercel.app in production unless explicitly opted in)
+  const allowedOrigins = getAllowedCorsOrigins();
+  const allowVercelPreviews =
+    !isProd || process.env.CORS_ALLOW_VERCEL_PREVIEWS === 'true';
 
   app.use(
     cors({
       origin: (origin, callback) => {
+        if (!origin) {
+          callback(null, true);
+          return;
+        }
+        const normalized = origin.replace(/\/$/, '');
         if (
-          !origin ||
-          allowedOrigins.includes(origin) ||
-          origin.endsWith('.vercel.app') ||
-          allowedOrigins.includes('*')
+          allowedOrigins.includes(normalized) ||
+          (allowVercelPreviews && normalized.endsWith('.vercel.app')) ||
+          (!isProd && allowedOrigins.includes('*'))
         ) {
           callback(null, true);
         } else {
-          callback(new Error(`Origin '${origin}' not allowed by CORS policy`));
+          const corsErr = new Error(`Origin '${normalized}' not allowed by CORS policy`);
+          (corsErr as any).statusCode = 403;
+          callback(corsErr);
         }
       },
       credentials: true,
@@ -51,7 +100,7 @@ export function createApp() {
 
   app.use(express.json({ limit: '1mb' }));
 
-  // Basic Health Check
+  // Liveness Health Check
   app.get('/health', (_req, res) => {
     res.status(200).json({
       status: 'ok',
@@ -59,6 +108,74 @@ export function createApp() {
       service: 'veltrix-backend',
       mode: process.env.STORAGE_MODE || 'memory',
     });
+  });
+
+  // Readiness Check (verifies storage initialization and production config invariants)
+  app.get('/ready', (_req, res) => {
+    try {
+      getStorage();
+      const authMode = process.env.AUTH_MODE || 'local';
+      if (isProd && authMode === 'local') {
+        const jwtSecret = process.env.JWT_SECRET?.trim() || '';
+        if (jwtSecret.length < 32) {
+          res.status(503).json({
+            status: 'not_ready',
+            reason: 'JWT_SECRET_MISSING_OR_WEAK',
+            timestamp: new Date().toISOString(),
+          });
+          return;
+        }
+      }
+      if (isProd && authMode === 'cognito') {
+        if (!process.env.COGNITO_USER_POOL_ID || !process.env.COGNITO_CLIENT_ID) {
+          res.status(503).json({
+            status: 'not_ready',
+            reason: 'COGNITO_CONFIG_INCOMPLETE',
+            timestamp: new Date().toISOString(),
+          });
+          return;
+        }
+      }
+      if (authMode === 'supabase') {
+        const hasPublicKey = Boolean(
+          process.env.SUPABASE_PUBLISHABLE_KEY || process.env.SUPABASE_ANON_KEY
+        );
+        if (!process.env.SUPABASE_URL || !hasPublicKey) {
+          res.status(503).json({
+            status: 'not_ready',
+            reason: 'SUPABASE_AUTH_CONFIG_INCOMPLETE',
+            timestamp: new Date().toISOString(),
+          });
+          return;
+        }
+      }
+      if ((process.env.STORAGE_MODE || 'memory') === 'supabase') {
+        const hasSecretKey = Boolean(
+          process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY
+        );
+        if (!process.env.SUPABASE_URL || !hasSecretKey) {
+          res.status(503).json({
+            status: 'not_ready',
+            reason: 'SUPABASE_STORAGE_CONFIG_INCOMPLETE',
+            timestamp: new Date().toISOString(),
+          });
+          return;
+        }
+      }
+      res.status(200).json({
+        status: 'ready',
+        timestamp: new Date().toISOString(),
+        service: 'veltrix-backend',
+        storageMode: process.env.STORAGE_MODE || 'memory',
+        authMode,
+      });
+    } catch (err: unknown) {
+      res.status(503).json({
+        status: 'not_ready',
+        reason: isProd ? 'DEPENDENCY_NOT_READY' : (err instanceof Error ? err.message : String(err)),
+        timestamp: new Date().toISOString(),
+      });
+    }
   });
 
   // Status & Telemetry Metadata Endpoint
@@ -180,17 +297,21 @@ export function createApp() {
   });
 
   // Global Error Handler with Production Sanitization
-  app.use((err: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
-    console.error('[VELTRIX] Unhandled Error:', err);
-    const isProd = process.env.NODE_ENV === 'production';
+  app.use((err: Error & { statusCode?: number }, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    const requestId = res.getHeader('X-Request-Id');
+    console.error('[VELTRIX] Unhandled Error:', { requestId, message: err.message });
+    const status = err.statusCode && err.statusCode >= 400 && err.statusCode < 600 ? err.statusCode : 500;
     const errorResponse: ApiErrorResponse = {
       success: false,
       error: {
-        code: 'INTERNAL_SERVER_ERROR',
-        message: isProd ? 'An unexpected internal error occurred' : (err.message || 'An unexpected error occurred'),
+        code: status === 403 ? 'FORBIDDEN_CORS' : 'INTERNAL_SERVER_ERROR',
+        message:
+          isProd && status >= 500
+            ? 'An unexpected internal error occurred'
+            : (err.message || 'An unexpected error occurred'),
       },
     };
-    res.status(500).json(errorResponse);
+    res.status(status).json(errorResponse);
   });
 
   return app;

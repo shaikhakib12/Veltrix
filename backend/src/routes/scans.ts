@@ -136,58 +136,121 @@ export function createScansRouter(): Router {
    * Lists vulnerability scans for the tenant.
    */
   router.get('/', async (req: Request, res: Response) => {
-    const orgId = req.tenantOrgId!;
-    const siteId = req.query.siteId as string | undefined;
-    const status = req.query.status as string | undefined;
+    try {
+      const orgId = req.tenantOrgId!;
+      const siteId = typeof req.query.siteId === 'string' && req.query.siteId.trim()
+        ? req.query.siteId.trim()
+        : undefined;
+      const status = typeof req.query.status === 'string' && req.query.status.trim()
+        ? req.query.status.trim()
+        : undefined;
+      const cursor = typeof req.query.cursor === 'string' && req.query.cursor.trim()
+        ? req.query.cursor.trim()
+        : undefined;
 
-    let items = orchestrator.getScansForOrg(orgId);
-    if (siteId) {
-      items = items.filter((s) => s.siteId === siteId);
-    }
-    if (status) {
-      items = items.filter((s) => s.status.toLowerCase() === status.toLowerCase());
-    }
+      let limit: number | undefined;
+      if (req.query.limit !== undefined && req.query.limit !== '') {
+        const rawLimit = String(req.query.limit);
+        if (!/^\d+$/.test(rawLimit)) {
+          return res.status(400).json({
+            success: false,
+            error: {
+              code: 'VALIDATION_ERROR',
+              message: 'limit must be a positive integer between 1 and 100.',
+            },
+          });
+        }
+        const parsed = Number.parseInt(rawLimit, 10);
+        if (parsed < 1 || parsed > 100) {
+          return res.status(400).json({
+            success: false,
+            error: {
+              code: 'VALIDATION_ERROR',
+              message: 'limit must be a positive integer between 1 and 100.',
+            },
+          });
+        }
+        limit = parsed;
+      }
 
-    return res.status(200).json({
-      success: true,
-      data: {
-        items,
-        total: items.length,
-      },
-      meta: {
-        timestamp: new Date().toISOString(),
-      },
-    });
+      const persistent = await storage.listScans(orgId, { siteId, status, limit, cursor });
+
+      return res.status(200).json({
+        success: true,
+        data: {
+          items: persistent.items,
+          total: persistent.total,
+          nextCursor: persistent.nextCursor,
+        },
+        meta: {
+          timestamp: new Date().toISOString(),
+          hasMore: Boolean(persistent.nextCursor),
+          cursor: persistent.nextCursor,
+        },
+      });
+    } catch (err: unknown) {
+      if (err instanceof Error && err.message.startsWith('INVALID_CURSOR')) {
+        return res.status(400).json({
+          success: false,
+          error: {
+            code: 'INVALID_CURSOR',
+            message: 'Provided pagination cursor is invalid, expired, or does not match query filters.',
+          },
+        });
+      }
+      console.error('[VELTRIX] List scans error:', err);
+      return res.status(500).json({
+        success: false,
+        error: {
+          code: 'STORAGE_QUERY_ERROR',
+          message: 'Failed to retrieve vulnerability scans.',
+        },
+      });
+    }
   });
 
   /**
    * GET /api/v1/scans/:scanId
    */
   router.get('/:scanId', async (req: Request, res: Response) => {
-    const orgId = req.tenantOrgId!;
-    const scanId = req.params.scanId;
-    if (!scanId) {
-      return res.status(400).json({
-        success: false,
-        error: { code: 'INVALID_SCAN_ID', message: 'scanId parameter is required' },
-      });
-    }
+    try {
+      const orgId = req.tenantOrgId!;
+      const scanId = req.params.scanId;
+      if (!scanId) {
+        return res.status(400).json({
+          success: false,
+          error: { code: 'INVALID_SCAN_ID', message: 'scanId parameter is required' },
+        });
+      }
 
-    const scan = orchestrator.getScanById(orgId, scanId);
-    if (!scan) {
-      return res.status(404).json({
+      let scan: any = await storage.getScanById(orgId, scanId);
+      if (!scan) {
+        scan = orchestrator.getScanById(orgId, scanId);
+      }
+      if (!scan) {
+        return res.status(404).json({
+          success: false,
+          error: {
+            code: 'SCAN_NOT_FOUND',
+            message: `Scan '${scanId}' was not found.`,
+          },
+        });
+      }
+
+      return res.status(200).json({
+        success: true,
+        data: scan,
+      });
+    } catch (err: unknown) {
+      console.error('[VELTRIX] Get scan error:', err);
+      return res.status(500).json({
         success: false,
         error: {
-          code: 'SCAN_NOT_FOUND',
-          message: `Scan '${scanId}' was not found.`,
+          code: 'STORAGE_QUERY_ERROR',
+          message: 'Failed to retrieve vulnerability scan.',
         },
       });
     }
-
-    return res.status(200).json({
-      success: true,
-      data: scan,
-    });
   });
 
   /**
@@ -210,7 +273,7 @@ export function createScansRouter(): Router {
         }
         const reason = req.body?.reason as string | undefined;
 
-        const scan = orchestrator.abortScan(orgId, scanId, reason);
+        const scan = await orchestrator.abortScan(orgId, scanId, reason);
 
         return res.status(200).json({
           success: true,

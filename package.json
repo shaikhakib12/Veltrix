@@ -5,6 +5,7 @@
   "description": "VELTRIX — Autonomous Cyber Threat Detection & Response Platform",
   "author": "VELTRIX Team",
   "license": "UNLICENSED",
+  "type": "module",
   "workspaces": [
     "packages/*",
     "backend",
@@ -18,12 +19,16 @@
     "build": "npm run build --workspaces --if-present && node -e \"try { fs.cpSync(\\\"frontend/dist\\\", \\\"dist\\\", { recursive: true }) } catch(e){}\"",
     "build:frontend": "npm run build --workspace=@veltrix/frontend && node -e \"try { fs.cpSync(\\\"frontend/dist\\\", \\\"dist\\\", { recursive: true }) } catch(e){}\"",
     "test": "npm run test --workspaces --if-present",
-    "lint": "npm run lint --workspaces --if-present",
+    "lint": "eslint backend/src frontend/src cli/src packages/shared/src packages/sdk-node/src",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "clean": "npm run clean --workspaces --if-present"
   },
   "devDependencies": {
-    "typescript": "^5.6.3",
-    "rimraf": "^6.0.1"
+    "@typescript-eslint/eslint-plugin": "^8.72.1",
+    "@typescript-eslint/parser": "^8.72.1",
+    "eslint": "^10.14.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "rimraf": "^6.0.1",
+    "typescript": "^5.6.3"
   }
 }

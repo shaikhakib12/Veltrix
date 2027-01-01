@@ -31,6 +31,19 @@ export interface FindingRecord {
   discoveredAt: string;
   evidenceDigest?: string;
   justification?: string;
+  isSimulated?: boolean;
+  dataSource?: 'SCANNER' | 'DEMO_FIXTURE';
+}
+
+export function isDemoFindingsEnabled(orgId?: string): boolean {
+  if (process.env.ENABLE_DEMO_FINDINGS !== 'true') {
+    return false;
+  }
+  const demoOrgId = process.env.DEMO_ORG_ID || 'org-enterprise-01';
+  if (orgId && orgId !== demoOrgId) {
+    return false;
+  }
+  return true;
 }
 
 const INITIAL_DEMO_FINDINGS: FindingRecord[] = [
@@ -54,6 +67,8 @@ const INITIAL_DEMO_FINDINGS: FindingRecord[] = [
     curlReproduction: `curl -s -X POST https://shop.veltrix.io/api/v1/auth/login \\\n  -H "Content-Type: application/json" \\\n  -d '{"username": "admin\\' OR 1=1 --", "password": "x"}'`,
     remediation: 'Use parameterized queries or an ORM with prepared statement bindings. Sanitize all dynamic SQL inputs.',
     discoveredAt: new Date(Date.now() - 1000 * 60 * 120).toISOString(),
+    isSimulated: true,
+    dataSource: 'DEMO_FIXTURE',
   },
   {
     findingId: 'fnd-xss-102',
@@ -64,17 +79,19 @@ const INITIAL_DEMO_FINDINGS: FindingRecord[] = [
     vulnType: 'CROSS_SITE_SCRIPTING',
     cwe: 'CWE-79: Improper Neutralization of Input During Web Page Generation',
     owasp: 'A03:2021-Injection',
-    severity: 'HIGH',
-    confidence: 'CONFIRMED',
+    severity: 'MEDIUM',
+    confidence: 'MEDIUM',
     status: 'IN_REMEDIATION',
     targetUri: '/products/search?q=vxcanary7a8b9c',
     targetParameter: 'q',
-    cvssScore: 7.5,
+    cvssScore: 4.3,
     evidenceRequest: `GET /products/search?q=vxcanary7a8b9c HTTP/1.1\nHost: shop.veltrix.io`,
     evidenceResponse: `HTTP/1.1 200 OK\nContent-Type: text/html\n\n<div class="search-term"><span>vxcanary7a8b9c</span></div>`,
     curlReproduction: `curl -s "https://shop.veltrix.io/products/search?q=vxcanary7a8b9c"`,
     remediation: 'Contextually encode all user-controlled inputs with HTML entity encoding before rendering into DOM contexts.',
     discoveredAt: new Date(Date.now() - 1000 * 60 * 240).toISOString(),
+    isSimulated: true,
+    dataSource: 'DEMO_FIXTURE',
   },
   {
     findingId: 'fnd-tls-103',
@@ -95,6 +112,8 @@ const INITIAL_DEMO_FINDINGS: FindingRecord[] = [
     curlReproduction: `curl -Iv https://shop.veltrix.io 2>&1 | grep "expire date"`,
     remediation: 'Renew and deploy updated TLS certificate from trusted ACME / CA provider before expiration.',
     discoveredAt: new Date(Date.now() - 1000 * 60 * 360).toISOString(),
+    isSimulated: true,
+    dataSource: 'DEMO_FIXTURE',
   },
   {
     findingId: 'fnd-headers-104',
@@ -115,12 +134,14 @@ const INITIAL_DEMO_FINDINGS: FindingRecord[] = [
     curlReproduction: `curl -I https://shop.veltrix.io | grep -i -E "content-security|strict-transport"`,
     remediation: 'Configure Content-Security-Policy with default-src \'self\' and Strict-Transport-Security max-age=31536000; includeSubDomains; preload.',
     discoveredAt: new Date(Date.now() - 1000 * 60 * 480).toISOString(),
+    isSimulated: true,
+    dataSource: 'DEMO_FIXTURE',
   },
 ];
 
 const demoFindingsRegistry = new Map<string, FindingRecord[]>();
 
-function mapProcessedFindingToRecord(f: AssessmentFindingEvidence): FindingRecord {
+function mapProcessedFindingToRecord(f: AssessmentFindingEvidence | any): FindingRecord {
   return {
     findingId: f.findingId,
     orgId: f.orgId,
@@ -131,20 +152,39 @@ function mapProcessedFindingToRecord(f: AssessmentFindingEvidence): FindingRecor
     vulnType: f.vulnerabilityType,
     cwe: (f.observationDetails as any)?.cwe || 'CWE-699: Software Development Flaw',
     owasp: (f.observationDetails as any)?.owasp || 'A05:2021-Security Misconfiguration',
-    severity: f.severity,
+    severity: f.severity as any,
     confidence: f.confidence,
-    status: ((f.observationDetails as any)?.status as any) || 'OPEN',
+    status: (f.status as any) || ((f.observationDetails as any)?.status as any) || 'OPEN',
     targetUri: f.targetUrl,
-    cvssScore: f.cvss.score,
-    cvssVector: f.cvss.vector,
+    cvssScore: f.cvss?.score ?? (f as any).cvssScore ?? 0.0,
+    cvssVector: f.cvss?.vector ?? (f as any).cvssVector ?? '',
     evidenceRequest: f.requestExcerpt || 'GET',
     evidenceResponse: f.responseExcerpt || 'Observed header/certificate metadata anomaly',
     curlReproduction: f.curlReproduction || `curl -i '${f.targetUrl}'`,
     remediation: f.remediation,
     discoveredAt: f.discoveredAt,
     evidenceDigest: f.sha256Digest,
-    justification: (f.observationDetails as any)?.justification,
+    justification: f.justification || (f.observationDetails as any)?.justification,
+    isSimulated: false,
+    dataSource: 'SCANNER',
   };
+}
+
+function getDemoFindingsForOrg(orgId: string): FindingRecord[] {
+  if (!isDemoFindingsEnabled(orgId)) {
+    return [];
+  }
+  let list = demoFindingsRegistry.get(orgId);
+  if (!list) {
+    list = INITIAL_DEMO_FINDINGS.map((f) => ({
+      ...f,
+      orgId,
+      isSimulated: true,
+      dataSource: 'DEMO_FIXTURE' as const,
+    }));
+    demoFindingsRegistry.set(orgId, list);
+  }
+  return list;
 }
 
 export function getFindingsRegistryForOrg(orgId: string): FindingRecord[] {
@@ -156,17 +196,32 @@ export function getFindingsRegistryForOrg(orgId: string): FindingRecord[] {
     return realFindings.map(mapProcessedFindingToRecord);
   }
 
-  let list = demoFindingsRegistry.get(orgId);
-  if (!list) {
-    list = INITIAL_DEMO_FINDINGS.map((f) => ({ ...f, orgId }));
-    demoFindingsRegistry.set(orgId, list);
+  return getDemoFindingsForOrg(orgId);
+}
+
+export function resetDemoFindingsForTesting(): void {
+  demoFindingsRegistry.clear();
+}
+
+function parseLimitParam(raw: unknown): { limit?: number; error?: string } {
+  if (raw === undefined || raw === null || raw === '') {
+    return {};
   }
-  return list;
+  const str = String(raw);
+  if (!/^\d+$/.test(str)) {
+    return { error: 'limit must be a positive integer between 1 and 100.' };
+  }
+  const parsed = Number.parseInt(str, 10);
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > 100) {
+    return { error: 'limit must be a positive integer between 1 and 100.' };
+  }
+  return { limit: parsed };
 }
 
 const UpdateFindingStatusSchema = z.object({
   status: z.enum(['OPEN', 'IN_REMEDIATION', 'RESOLVED', 'FALSE_POSITIVE', 'ACCEPTED_RISK']),
   justification: z.string().max(1000).optional(),
+  expectedUpdatedAt: z.string().optional(),
 });
 
 export function createFindingsRouter(): Router {
@@ -182,99 +237,162 @@ export function createFindingsRouter(): Router {
    * GET /api/v1/findings
    */
   router.get('/', async (req: Request, res: Response) => {
-    const orgId = req.tenantOrgId!;
-    const siteId = req.query.siteId as string | undefined;
-    const scanId = req.query.scanId as string | undefined;
-    const severity = req.query.severity as string | undefined;
-    const confidence = req.query.confidence as string | undefined;
+    try {
+      const orgId = req.tenantOrgId!;
+      const siteId = typeof req.query.siteId === 'string' && req.query.siteId.trim()
+        ? req.query.siteId.trim()
+        : undefined;
+      const scanId = typeof req.query.scanId === 'string' && req.query.scanId.trim()
+        ? req.query.scanId.trim()
+        : undefined;
+      const severity = typeof req.query.severity === 'string' && req.query.severity.trim()
+        ? req.query.severity.trim()
+        : undefined;
+      const status = typeof req.query.status === 'string' && req.query.status.trim()
+        ? req.query.status.trim()
+        : undefined;
+      const confidence = typeof req.query.confidence === 'string' && req.query.confidence.trim()
+        ? req.query.confidence.trim()
+        : undefined;
+      const cursor = typeof req.query.cursor === 'string' && req.query.cursor.trim()
+        ? req.query.cursor.trim()
+        : undefined;
 
-    let items = getFindingsRegistryForOrg(orgId);
-    if (siteId) {
-      items = items.filter((f) => f.siteId === siteId);
-    }
-    if (scanId) {
-      items = items.filter((f) => f.scanId === scanId);
-    }
-    if (severity && severity !== 'ALL') {
-      items = items.filter((f) => f.severity.toLowerCase() === severity.toLowerCase());
-    }
-    if (confidence) {
-      items = items.filter((f) => f.confidence.toLowerCase() === confidence.toLowerCase());
-    }
+      const parsedLimit = parseLimitParam(req.query.limit);
+      if (parsedLimit.error) {
+        return res.status(400).json({
+          success: false,
+          error: { code: 'VALIDATION_ERROR', message: parsedLimit.error },
+        });
+      }
 
-    return res.status(200).json({
-      success: true,
-      data: {
-        items,
-        total: items.length,
-      },
-      meta: {
-        timestamp: new Date().toISOString(),
-      },
-    });
+      const persistentResult = await storage.listFindings(orgId, {
+        siteId,
+        scanId,
+        severity,
+        status,
+        confidence,
+        limit: parsedLimit.limit,
+        cursor,
+      });
+
+      let items: FindingRecord[] = persistentResult.items.map(mapProcessedFindingToRecord);
+      let total = persistentResult.total;
+      let nextCursor = persistentResult.nextCursor;
+
+      // Serve demo fixtures ONLY when explicitly enabled for the demo org AND the org has zero real findings.
+      if (items.length === 0 && !cursor && isDemoFindingsEnabled(orgId)) {
+        const hasAnyRealInOrchestrator =
+          orchestrator.getFindingsRegistry().getFindings({ orgId }).length > 0;
+        const hasAnyFilters = Boolean(siteId || scanId || (severity && severity !== 'ALL') || status || confidence);
+        const hasAnyRealInStorage = hasAnyFilters
+          ? (await storage.listFindings(orgId, { limit: 1 })).items.length > 0
+          : false;
+
+        if (!hasAnyRealInOrchestrator && !hasAnyRealInStorage) {
+          items = getDemoFindingsForOrg(orgId);
+          if (siteId) {
+            items = items.filter((f) => f.siteId === siteId);
+          }
+          if (scanId) {
+            items = items.filter((f) => f.scanId === scanId);
+          }
+          if (severity && severity !== 'ALL') {
+            items = items.filter((f) => f.severity.toLowerCase() === severity.toLowerCase());
+          }
+          if (status) {
+            items = items.filter((f) => f.status.toLowerCase() === status.toLowerCase());
+          }
+          if (confidence) {
+            items = items.filter((f) => f.confidence.toLowerCase() === confidence.toLowerCase());
+          }
+          total = items.length;
+          nextCursor = undefined;
+        }
+      }
+
+      return res.status(200).json({
+        success: true,
+        data: {
+          items,
+          total,
+          nextCursor,
+        },
+        meta: {
+          timestamp: new Date().toISOString(),
+          hasMore: Boolean(nextCursor),
+          cursor: nextCursor,
+          demoFixturesEnabled: isDemoFindingsEnabled(orgId),
+        },
+      });
+    } catch (err: unknown) {
+      if (err instanceof Error && err.message.startsWith('INVALID_CURSOR')) {
+        return res.status(400).json({
+          success: false,
+          error: {
+            code: 'INVALID_CURSOR',
+            message: 'Provided pagination cursor is invalid, expired, or does not match query filters.',
+          },
+        });
+      }
+      console.error('[VELTRIX] List findings error:', err);
+      return res.status(500).json({
+        success: false,
+        error: {
+          code: 'STORAGE_QUERY_ERROR',
+          message: 'Failed to retrieve vulnerability findings.',
+        },
+      });
+    }
   });
 
   /**
    * GET /api/v1/findings/:findingId
    */
   router.get('/:findingId', async (req: Request, res: Response) => {
-    const orgId = req.tenantOrgId!;
-    const findingId = req.params.findingId;
-    if (!findingId) {
-      return res.status(400).json({
-        success: false,
-        error: { code: 'INVALID_FINDING_ID', message: 'findingId is required' },
-      });
-    }
+    try {
+      const orgId = req.tenantOrgId!;
+      const findingId = req.params.findingId;
+      if (!findingId) {
+        return res.status(400).json({
+          success: false,
+          error: { code: 'INVALID_FINDING_ID', message: 'findingId is required' },
+        });
+      }
 
-    const items = getFindingsRegistryForOrg(orgId);
-    const finding = items.find((f) => f.findingId === findingId);
-    if (!finding) {
-      return res.status(404).json({
-        success: false,
-        error: {
-          code: 'FINDING_NOT_FOUND',
-          message: `Finding '${findingId}' was not found.`,
-        },
-      });
-    }
-
-    return res.status(200).json({
-      success: true,
-      data: finding,
-    });
-  });
-
-  /**
-   * GET /api/v1/findings/:findingId/verify-evidence
-   * Verifies cryptographic integrity of the finding's evidence artifact.
-   */
-  router.get('/:findingId/verify-evidence', async (req: Request, res: Response) => {
-    const orgId = req.tenantOrgId!;
-    const findingId = req.params.findingId;
-    if (!findingId) {
-      return res.status(400).json({
-        success: false,
-        error: { code: 'INVALID_FINDING_ID', message: 'findingId is required' },
-      });
-    }
-
-    const realFinding = orchestrator.getFindingsRegistry().getFindingById(orgId, findingId);
-    if (!realFinding) {
-      const demoItem = getFindingsRegistryForOrg(orgId).find((f) => f.findingId === findingId);
-      if (demoItem) {
+      // 1. Storage lookup
+      const persistent = await storage.getFindingById(orgId, findingId);
+      if (persistent) {
+        if (persistent.orgId !== orgId) {
+          return res.status(404).json({
+            success: false,
+            error: { code: 'FINDING_NOT_FOUND', message: `Finding '${findingId}' was not found.` },
+          });
+        }
         return res.status(200).json({
           success: true,
-          data: {
-            findingId,
-            verified: true,
-            verifierIdentity: 'core-scanner:active-audit',
-            evidenceDigest: 'a3f78b9c0d1e2f3a4b5c6d7e8f90123456789abcdef0123456789abcdef01234',
-            algorithm: 'SHA-256',
-            verifiedAt: new Date().toISOString(),
-            status: 'VERIFIED_GENUINE',
-          },
+          data: mapProcessedFindingToRecord(persistent),
         });
+      }
+
+      // 2. Orchestrator in-memory registry lookup (real findings only)
+      const orchestratorFinding = orchestrator.getFindingsRegistry().getFindingById(orgId, findingId);
+      if (orchestratorFinding && orchestratorFinding.orgId === orgId) {
+        return res.status(200).json({
+          success: true,
+          data: mapProcessedFindingToRecord(orchestratorFinding),
+        });
+      }
+
+      // 3. Demo fixtures lookup ONLY when explicitly enabled for this demo org
+      if (isDemoFindingsEnabled(orgId)) {
+        const demoItem = getDemoFindingsForOrg(orgId).find((f) => f.findingId === findingId);
+        if (demoItem) {
+          return res.status(200).json({
+            success: true,
+            data: demoItem,
+          });
+        }
       }
 
       return res.status(404).json({
@@ -284,24 +402,140 @@ export function createFindingsRouter(): Router {
           message: `Finding '${findingId}' was not found.`,
         },
       });
+    } catch (err: unknown) {
+      console.error('[VELTRIX] Get finding error:', err);
+      return res.status(500).json({
+        success: false,
+        error: {
+          code: 'STORAGE_QUERY_ERROR',
+          message: 'Failed to retrieve vulnerability finding.',
+        },
+      });
     }
+  });
 
-    const evidenceCollector = new EvidenceCollector();
-    const verificationResult = evidenceCollector.verifyEvidenceIntegrity(realFinding);
+  /**
+   * GET /api/v1/findings/:findingId/verify-evidence
+   * Verifies cryptographic integrity of the finding's evidence artifact.
+   *
+   * Security Invariants:
+   * - Demo fixtures are served ONLY when ENABLE_DEMO_FINDINGS=true for the demo org,
+   *   and NEVER return verified: true or fabricated digests.
+   * - Real findings check SHA-256 digest over ALL material fields.
+   * - Returns INTEGRITY_VERIFIED_UNSIGNED when verified without HMAC authority.
+   * - Returns VERIFIED_GENUINE when authenticated by InternalEvidenceAuthority.
+   * - Returns TAMPER_DETECTED when hash digest mismatch occurs.
+   * - Enforces tenant isolation.
+   */
+  router.get('/:findingId/verify-evidence', async (req: Request, res: Response) => {
+    try {
+      const orgId = req.tenantOrgId!;
+      const findingId = req.params.findingId;
+      if (!findingId) {
+        return res.status(400).json({
+          success: false,
+          error: { code: 'INVALID_FINDING_ID', message: 'findingId is required' },
+        });
+      }
 
-    return res.status(200).json({
-      success: true,
-      data: {
-        findingId,
-        verified: verificationResult.verified,
-        verifierIdentity: 'core-scanner:active-audit',
-        evidenceDigest: realFinding.sha256Digest,
-        algorithm: 'SHA-256',
-        verifiedAt: new Date().toISOString(),
-        status: verificationResult.verified ? 'VERIFIED_GENUINE' : 'EVIDENCE_TAMPERED',
-        reason: verificationResult.reason,
-      },
-    });
+      // Check storage or orchestrator registry for authentic finding
+      let realFinding = await storage.getFindingById(orgId, findingId);
+      if (!realFinding) {
+        realFinding = orchestrator.getFindingsRegistry().getFindingById(orgId, findingId);
+      }
+
+      // If not a genuine scan finding, check demo fixtures ONLY when explicitly enabled
+      if (!realFinding) {
+        if (isDemoFindingsEnabled(orgId)) {
+          const demoItem = getDemoFindingsForOrg(orgId).find((f) => f.findingId === findingId);
+          if (demoItem) {
+            return res.status(200).json({
+              success: true,
+              data: {
+                findingId,
+                verified: false,
+                authenticated: false,
+                verifierIdentity: 'none',
+                evidenceDigest: null,
+                algorithm: 'SHA-256',
+                verifiedAt: new Date().toISOString(),
+                status: 'DEMO_NOT_VERIFIABLE',
+                isSimulated: true,
+                reason: 'Demo fixtures do not have cryptographically signed evidence records.',
+              },
+            });
+          }
+        }
+
+        return res.status(404).json({
+          success: false,
+          error: {
+            code: 'FINDING_NOT_FOUND',
+            message: `Finding '${findingId}' was not found.`,
+          },
+        });
+      }
+
+      // Enforce tenant organization ownership
+      if (realFinding.orgId !== orgId) {
+        return res.status(404).json({
+          success: false,
+          error: {
+            code: 'FINDING_NOT_FOUND',
+            message: `Finding '${findingId}' was not found.`,
+          },
+        });
+      }
+
+      const evidenceCollector = new EvidenceCollector();
+      const verificationResult = evidenceCollector.verifyEvidenceIntegrity(realFinding as any);
+
+      if (!verificationResult.verified) {
+        return res.status(200).json({
+          success: true,
+          data: {
+            findingId,
+            verified: false,
+            authenticated: false,
+            verifierIdentity: 'core-scanner:active-audit',
+            evidenceDigest: realFinding.sha256Digest,
+            algorithm: 'SHA-256',
+            verifiedAt: new Date().toISOString(),
+            status: 'TAMPER_DETECTED',
+            reason: verificationResult.reason,
+          },
+        });
+      }
+
+      const status = verificationResult.authenticated
+        ? 'VERIFIED_GENUINE'
+        : 'INTEGRITY_VERIFIED_UNSIGNED';
+
+      return res.status(200).json({
+        success: true,
+        data: {
+          findingId,
+          verified: true,
+          authenticated: verificationResult.authenticated,
+          verifierIdentity: verificationResult.authenticated
+            ? 'core-scanner:active-audit'
+            : 'unsigned-local',
+          evidenceDigest: realFinding.sha256Digest,
+          algorithm: 'SHA-256',
+          verifiedAt: new Date().toISOString(),
+          status,
+        },
+      });
+    } catch (err: unknown) {
+      console.error('[VELTRIX] Verify finding evidence error:', err);
+      return res.status(500).json({
+        success: false,
+        error: {
+          code: 'EVIDENCE_VERIFICATION_ERROR',
+          message: 'Failed to verify finding evidence integrity.',
+        },
+      });
+    }
   });
 
   /**
@@ -313,48 +547,92 @@ export function createFindingsRouter(): Router {
     '/:findingId',
     requireRole('SUPER_ADMIN', 'ORG_ADMIN', 'SECURITY_ANALYST'),
     async (req: Request, res: Response) => {
-      const orgId = req.tenantOrgId!;
-      const findingId = req.params.findingId;
-      if (!findingId) {
-        return res.status(400).json({
-          success: false,
-          error: { code: 'INVALID_FINDING_ID', message: 'findingId is required' },
-        });
-      }
+      try {
+        const orgId = req.tenantOrgId!;
+        const findingId = req.params.findingId;
+        if (!findingId) {
+          return res.status(400).json({
+            success: false,
+            error: { code: 'INVALID_FINDING_ID', message: 'findingId is required' },
+          });
+        }
 
-      const parseResult = UpdateFindingStatusSchema.safeParse(req.body);
-      if (!parseResult.success) {
-        return res.status(400).json({
-          success: false,
-          error: {
-            code: 'VALIDATION_ERROR',
-            message: 'Invalid finding status update parameters.',
-            details: parseResult.error.errors,
-          },
-        });
-      }
+        const parseResult = UpdateFindingStatusSchema.safeParse(req.body);
+        if (!parseResult.success) {
+          return res.status(400).json({
+            success: false,
+            error: {
+              code: 'VALIDATION_ERROR',
+              message: 'Invalid finding status update parameters.',
+              details: parseResult.error.errors,
+            },
+          });
+        }
 
-      const { status, justification } = parseResult.data;
+        const { status, justification, expectedUpdatedAt } = parseResult.data;
 
-      const updatedReal = orchestrator.getFindingsRegistry().updateFindingStatus(
-        orgId,
-        findingId,
-        status,
-        justification,
-        req.user?.userId
-      );
+        // Update in persistent storage
+        const persistentFinding = await storage.getFindingById(orgId, findingId);
+        if (persistentFinding) {
+          const updated = await storage.updateFinding(
+            orgId,
+            findingId,
+            {
+              status,
+              justification,
+              updatedBy: req.user?.userId,
+            },
+            expectedUpdatedAt !== undefined ? { expectedUpdatedAt } : undefined
+          );
+          if (updated) {
+            orchestrator.getFindingsRegistry().updateFindingStatus(
+              orgId,
+              findingId,
+              status,
+              justification,
+              req.user?.userId
+            );
+            return res.status(200).json({
+              success: true,
+              data: mapProcessedFindingToRecord(updated),
+              message: `Finding '${findingId}' status updated to '${status}'.`,
+            });
+          }
+        }
 
-      if (updatedReal) {
-        return res.status(200).json({
-          success: true,
-          data: mapProcessedFindingToRecord(updatedReal),
-          message: `Finding '${findingId}' status updated to '${status}'.`,
-        });
-      }
+        // Fallback update in orchestrator registry
+        const updatedReal = orchestrator.getFindingsRegistry().updateFindingStatus(
+          orgId,
+          findingId,
+          status,
+          justification,
+          req.user?.userId
+        );
 
-      const demoList = demoFindingsRegistry.get(orgId) || [];
-      const demoFinding = demoList.find((f) => f.findingId === findingId);
-      if (!demoFinding) {
+        if (updatedReal) {
+          await storage.saveFinding(updatedReal);
+          return res.status(200).json({
+            success: true,
+            data: mapProcessedFindingToRecord(updatedReal),
+            message: `Finding '${findingId}' status updated to '${status}'.`,
+          });
+        }
+
+        // Demo fixture update ONLY when explicitly enabled for the demo org
+        if (isDemoFindingsEnabled(orgId)) {
+          const demoList = getDemoFindingsForOrg(orgId);
+          const demoFinding = demoList.find((f) => f.findingId === findingId);
+          if (demoFinding) {
+            demoFinding.status = status;
+            if (justification !== undefined) demoFinding.justification = justification;
+            return res.status(200).json({
+              success: true,
+              data: demoFinding,
+              message: `Demo finding '${findingId}' status updated to '${status}'.`,
+            });
+          }
+        }
+
         return res.status(404).json({
           success: false,
           error: {
@@ -362,16 +640,29 @@ export function createFindingsRouter(): Router {
             message: `Finding '${findingId}' was not found.`,
           },
         });
+      } catch (err: unknown) {
+        const errCode = (err as { code?: string; name?: string })?.code;
+        if (
+          errCode === 'CONCURRENT_UPDATE_CONFLICT' ||
+          (err as { name?: string })?.name === 'ConditionalCheckFailedException'
+        ) {
+          return res.status(409).json({
+            success: false,
+            error: {
+              code: 'CONCURRENT_UPDATE_CONFLICT',
+              message: 'Finding was modified concurrently by another analyst. Reload and retry.',
+            },
+          });
+        }
+        console.error('[VELTRIX] Update finding status error:', err);
+        return res.status(500).json({
+          success: false,
+          error: {
+            code: 'STORAGE_UPDATE_ERROR',
+            message: 'Failed to update finding status.',
+          },
+        });
       }
-
-      demoFinding.status = status;
-      if (justification) demoFinding.justification = justification;
-
-      return res.status(200).json({
-        success: true,
-        data: demoFinding,
-        message: `Finding '${findingId}' status updated to '${status}'.`,
-      });
     }
   );
 

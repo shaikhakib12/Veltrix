@@ -12,6 +12,8 @@ import type {
   AuditState,
   WebsiteAsset,
   Integration,
+  ScanJobRecord,
+  AssessmentFindingEvidence,
 } from '@veltrix/shared';
 
 export interface EventQueryOptions {
@@ -149,6 +151,40 @@ export interface StorageInterface {
     updates: Partial<Integration>
   ): Promise<Integration | null>;
   deleteIntegration(orgId: string, integrationId: string): Promise<boolean>;
+
+  // --- Vulnerability Scans & Findings (Phase 8 - TASK-807, TASK-808) ---
+  saveScan(scan: ScanJobRecord): Promise<ScanJobRecord>;
+  getScanById(orgId: string, scanId: string): Promise<ScanJobRecord | null>;
+  listScans(
+    orgId: string,
+    options?: { siteId?: string; status?: string; limit?: number; cursor?: string }
+  ): Promise<{ items: ScanJobRecord[]; nextCursor?: string; total: number }>;
+  updateScan(
+    orgId: string,
+    scanId: string,
+    updates: Partial<ScanJobRecord>
+  ): Promise<ScanJobRecord | null>;
+
+  saveFinding(finding: AssessmentFindingEvidence): Promise<AssessmentFindingEvidence>;
+  getFindingById(orgId: string, findingId: string): Promise<AssessmentFindingEvidence | null>;
+  listFindings(
+    orgId: string,
+    options?: {
+      siteId?: string;
+      scanId?: string;
+      severity?: string;
+      status?: string;
+      confidence?: string;
+      limit?: number;
+      cursor?: string;
+    }
+  ): Promise<{ items: AssessmentFindingEvidence[]; nextCursor?: string; total: number }>;
+  updateFinding(
+    orgId: string,
+    findingId: string,
+    updates: Partial<AssessmentFindingEvidence>,
+    options?: { expectedUpdatedAt?: string }
+  ): Promise<AssessmentFindingEvidence | null>;
 
   // --- Reset (for test isolation) ---
   clearAll?(): Promise<void>;

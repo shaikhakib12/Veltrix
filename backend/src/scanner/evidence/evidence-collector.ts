@@ -5,10 +5,13 @@
  * Integrates with Phase 7 InternalEvidenceAuthority using approved verifier 'core-scanner:active-audit'.
  *
  * Invariants:
- * - Deterministic SHA-256 digest over canonical evidence JSON.
+ * - Deterministic SHA-256 digest over canonical evidence JSON covering all material fields:
+ *   findingId, scanId, orgId, siteId, ruleId, vulnerabilityType, title, description, remediation,
+ *   severity, confidence, riskScore, cvssScore, cvssVector, targetUrl, endpoint, curlReproduction,
+ *   requestExcerpt, responseExcerpt, observationDetails, discoveredAt.
  * - Response excerpts bounded to maximum 64 KB.
  * - Secret credentials, tokens, and cookies scrubbed before hashing and storage.
- * - Cryptographic tamper detection: Any modification to evidence payload invalidates the digest and signature.
+ * - Cryptographic tamper detection: Any modification to any material field invalidates the digest and signature.
  */
 
 import crypto from 'node:crypto';
@@ -51,6 +54,10 @@ export interface AssessmentFindingEvidence {
   readonly discoveredAt: string;
   readonly sha256Digest: string;
   readonly trustedEvidenceContext?: InternalTrustedEvidenceContext;
+  readonly status?: 'OPEN' | 'IN_REMEDIATION' | 'RESOLVED' | 'FALSE_POSITIVE' | 'ACCEPTED_RISK';
+  readonly justification?: string;
+  readonly updatedAt?: string;
+  readonly updatedBy?: string;
 }
 
 export interface CollectEvidenceParams {
@@ -66,6 +73,12 @@ export interface CollectEvidenceParams {
   readonly responseBody?: string;
   readonly serviceAuthToken?: string;
   readonly authority?: InternalEvidenceAuthority;
+}
+
+export interface EvidenceIntegrityVerificationResult {
+  readonly verified: boolean;
+  readonly authenticated: boolean;
+  readonly reason?: string;
 }
 
 export class EvidenceCollector {
@@ -105,7 +118,7 @@ export class EvidenceCollector {
       responseStatus: params.responseStatus ?? finding.evidence?.responseStatus,
     };
 
-    // Construct canonical object for SHA-256 hashing
+    // Construct canonical object for SHA-256 hashing (all material fields included)
     const canonicalPayload = {
       findingId,
       scanId: params.scanId,
@@ -114,6 +127,8 @@ export class EvidenceCollector {
       ruleId: finding.ruleId,
       vulnerabilityType: finding.vulnerabilityType,
       title: finding.title,
+      description: finding.description,
+      remediation: finding.remediation,
       severity: finding.severity,
       confidence: finding.confidence,
       riskScore: riskScoreResult.score,
@@ -121,9 +136,11 @@ export class EvidenceCollector {
       cvssVector: riskScoreResult.cvss.vector,
       targetUrl: safeTargetUrl,
       endpoint: safeEndpoint,
-      discoveredAt,
+      curlReproduction: curl,
       requestExcerpt: reqExcerpt,
       responseExcerpt: resExcerpt,
+      observationDetails: observations,
+      discoveredAt,
     };
 
     const sha256Digest = this.computeDigest(canonicalPayload);
@@ -179,12 +196,12 @@ export class EvidenceCollector {
 
   /**
    * Verifies the cryptographic SHA-256 integrity of an assessment evidence record.
-   * Returns true only if the evidence has not been tampered with.
+   * Returns true only if the evidence has not been tampered with in ANY material field.
    */
-  public verifyEvidenceIntegrity(evidence: AssessmentFindingEvidence): {
-    readonly verified: boolean;
-    readonly reason?: string;
-  } {
+  public verifyEvidenceIntegrity(
+    evidence: AssessmentFindingEvidence,
+    authority?: InternalEvidenceAuthority
+  ): EvidenceIntegrityVerificationResult {
     const canonicalPayload = {
       findingId: evidence.findingId,
       scanId: evidence.scanId,
@@ -193,6 +210,8 @@ export class EvidenceCollector {
       ruleId: evidence.ruleId,
       vulnerabilityType: evidence.vulnerabilityType,
       title: evidence.title,
+      description: evidence.description,
+      remediation: evidence.remediation,
       severity: evidence.severity,
       confidence: evidence.confidence,
       riskScore: evidence.riskScore,
@@ -200,9 +219,11 @@ export class EvidenceCollector {
       cvssVector: evidence.cvss.vector,
       targetUrl: evidence.targetUrl,
       endpoint: evidence.endpoint,
-      discoveredAt: evidence.discoveredAt,
+      curlReproduction: evidence.curlReproduction,
       requestExcerpt: evidence.requestExcerpt,
       responseExcerpt: evidence.responseExcerpt,
+      observationDetails: evidence.observationDetails,
+      discoveredAt: evidence.discoveredAt,
     };
 
     const expectedDigest = this.computeDigest(canonicalPayload);
@@ -210,15 +231,85 @@ export class EvidenceCollector {
     if (evidence.sha256Digest !== expectedDigest) {
       return {
         verified: false,
+        authenticated: false,
         reason: `Cryptographic SHA-256 digest mismatch. Expected: ${expectedDigest}, Observed: ${evidence.sha256Digest}. Evidence record has been altered.`,
       };
     }
 
-    return { verified: true };
+    if (!evidence.trustedEvidenceContext) {
+      return {
+        verified: true,
+        authenticated: false,
+        reason: 'Unsigned local evidence: digest verified but no cryptographic signature present.',
+      };
+    }
+
+    // A signature context is present: verify with InternalEvidenceAuthority
+    const auth =
+      authority ||
+      (isInternalEvidenceAuthorityInitialized() ? getDefaultInternalEvidenceAuthority() : undefined);
+
+    if (!auth) {
+      return {
+        verified: false,
+        authenticated: false,
+        reason: 'Evidence authority is not configured or unavailable to verify HMAC signature.',
+      };
+    }
+
+    const context = evidence.trustedEvidenceContext;
+    if (!context.authoritySignature || typeof context.authoritySignature !== 'string') {
+      return {
+        verified: false,
+        authenticated: false,
+        reason: 'Trusted evidence context missing authority signature.',
+      };
+    }
+
+    // Verify context binding and signature
+    const isValid = auth.verifyContext(context, {
+      eventId: evidence.findingId,
+      orgId: evidence.orgId,
+      siteId: evidence.siteId,
+    });
+
+    if (!isValid) {
+      return {
+        verified: false,
+        authenticated: false,
+        reason: 'Cryptographic HMAC signature verification failed: invalid signature, unknown key, expired timestamp, or tenant mismatch.',
+      };
+    }
+
+    // Verify digest binding in evidenceReferences
+    if (!Array.isArray(context.evidenceReferences) || !context.evidenceReferences.includes(expectedDigest)) {
+      return {
+        verified: false,
+        authenticated: false,
+        reason: 'Evidence digest does not match trusted context reference.',
+      };
+    }
+
+    return {
+      verified: true,
+      authenticated: true,
+    };
+  }
+
+  private canonicalStringify(obj: any): string {
+    if (obj === null || typeof obj !== 'object') {
+      return JSON.stringify(obj);
+    }
+    if (Array.isArray(obj)) {
+      return '[' + obj.map((item) => this.canonicalStringify(item)).join(',') + ']';
+    }
+    const sortedKeys = Object.keys(obj).sort();
+    const parts = sortedKeys.map((k) => `${JSON.stringify(k)}:${this.canonicalStringify(obj[k])}`);
+    return '{' + parts.join(',') + '}';
   }
 
   private computeDigest(payload: object): string {
-    const serialized = JSON.stringify(payload, Object.keys(payload).sort());
+    const serialized = this.canonicalStringify(payload);
     return crypto.createHash('sha256').update(serialized, 'utf8').digest('hex');
   }
 }

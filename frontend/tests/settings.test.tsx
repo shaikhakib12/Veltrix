@@ -45,7 +45,7 @@ describe('SettingsPage Component', () => {
     expect(html).toContain('Team Members Directory');
   });
 
-  it('renders deterministic evaluation demo scenarios and reset controls', () => {
+  it('renders honest API-backed demo seed control and marks unimplemented reset/inject endpoints disabled', () => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 
     const html = renderToStaticMarkup(
@@ -59,8 +59,9 @@ describe('SettingsPage Component', () => {
     );
 
     expect(html).toContain('Evaluation Demo Scenarios');
-    expect(html).toContain('Multi-Stage SQLi &amp; Lateral Movement');
-    expect(html).toContain('High-Velocity Credential Stuffing');
-    expect(html).toContain('Reset Demo Telemetry');
+    expect(html).toContain('Seed Evaluation Dataset');
+    expect(html).toContain('POST /api/v1/demo/seed');
+    expect(html).toContain('Reset (Not Implemented)');
+    expect(html).toContain('NOT AVAILABLE');
   });
 });

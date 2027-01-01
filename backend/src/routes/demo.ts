@@ -468,7 +468,10 @@ export function createDemoRouter(): Router {
     requireRole('ORG_ADMIN', 'SUPER_ADMIN'),
     async (req: Request, res: Response) => {
       const hasCognito = Boolean(process.env.COGNITO_CLIENT_ID) && process.env.COGNITO_CLIENT_ID !== 'undefined';
-      const isDemoDisabled = process.env.DISABLE_DEMO_SEED === 'true' || (hasCognito && process.env.ENABLE_DEMO_SEED !== 'true');
+      const isProd = process.env.NODE_ENV === 'production';
+      const isDemoDisabled =
+        process.env.DISABLE_DEMO_SEED === 'true' ||
+        ((isProd || hasCognito) && process.env.ENABLE_DEMO_SEED !== 'true');
       if (isDemoDisabled) {
         res.status(404).json({
           success: false,

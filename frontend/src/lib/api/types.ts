@@ -125,6 +125,12 @@ export interface ScanAuthResult {
   message?: string;
 }
 
+export interface PaginatedResult<T> {
+  items: T[];
+  total: number;
+  nextCursor?: string;
+}
+
 export interface ScanJob {
   scanId: string;
   orgId?: string;
@@ -138,6 +144,13 @@ export interface ScanJob {
   startedAt: string;
   completedAt?: string;
   durationSeconds?: number;
+  error?: string;
+  metrics?: {
+    pagesCrawled: number;
+    requestsSent: number;
+    findingsCount: number;
+    activeProbingSkipped?: string;
+  };
 }
 
 export interface CreateScanInput {
@@ -147,10 +160,18 @@ export interface CreateScanInput {
   maxPages?: number;
 }
 
+export type FindingStatus =
+  | 'OPEN'
+  | 'IN_REMEDIATION'
+  | 'RESOLVED'
+  | 'FALSE_POSITIVE'
+  | 'ACCEPTED_RISK';
+
 export interface FindingDetail {
   findingId: string;
   orgId?: string;
   siteId: string;
+  scanId?: string;
   ruleId: string;
   title: string;
   vulnType: string;
@@ -158,13 +179,35 @@ export interface FindingDetail {
   owasp: string;
   severity: 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW' | 'INFORMATIONAL';
   confidence: 'CONFIRMED' | 'HIGH' | 'MEDIUM' | 'LOW';
-  status: 'OPEN' | 'IN_REMEDIATION' | 'RESOLVED' | 'FALSE_POSITIVE';
+  status: FindingStatus;
   targetUri: string;
   targetParameter?: string;
   cvssScore: number;
+  cvssVector?: string;
   evidenceRequest: string;
   evidenceResponse: string;
   curlReproduction: string;
   remediation: string;
   discoveredAt: string;
+  evidenceDigest?: string;
+  justification?: string;
+  isSimulated?: boolean;
+  dataSource?: 'SCANNER' | 'DEMO_FIXTURE';
+}
+
+export interface EvidenceVerificationResult {
+  findingId: string;
+  verified: boolean;
+  authenticated: boolean;
+  verifierIdentity: string;
+  evidenceDigest: string | null;
+  algorithm: string;
+  verifiedAt: string;
+  status:
+    | 'VERIFIED_GENUINE'
+    | 'INTEGRITY_VERIFIED_UNSIGNED'
+    | 'DEMO_NOT_VERIFIABLE'
+    | 'TAMPER_DETECTED';
+  isSimulated?: boolean;
+  reason?: string;
 }

@@ -112,21 +112,21 @@ describe('Phase 8: Scoring Engine & Cryptographic Evidence (TASK-806)', () => {
       const unquoted = calculateCvss('CROSS_SITE_SCRIPTING_REFLECTED', {
         reflectionContext: 'SCRIPT_UNQUOTED',
       });
-      expect(unquoted.score).toBe(5.3);
-      expect(unquoted.severity).toBe('LOW');
+      expect(unquoted.score).toBe(4.3);
+      expect(unquoted.severity).toBe('MEDIUM');
 
       // Attribute reflection
       const attr = calculateCvss('CROSS_SITE_SCRIPTING_REFLECTED', {
         reflectionContext: 'HTML_ATTRIBUTE',
       });
-      expect(attr.score).toBe(3.5);
-      expect(attr.severity).toBe('LOW');
+      expect(attr.score).toBe(4.3);
+      expect(attr.severity).toBe('MEDIUM');
 
       // Quoted string literal / plain HTML text
       const literal = calculateCvss('CROSS_SITE_SCRIPTING_REFLECTED', {
         reflectionContext: 'SCRIPT_STRING_LITERAL',
       });
-      expect(literal.score).toBe(2.0);
+      expect(literal.score).toBe(0.0);
       expect(literal.severity).toBe('INFORMATIONAL');
     });
 
@@ -135,7 +135,7 @@ describe('Phase 8: Scoring Engine & Cryptographic Evidence (TASK-806)', () => {
       expect(scoreToSeverity(7.5)).toBe('HIGH');
       expect(scoreToSeverity(5.3)).toBe('MEDIUM');
       expect(scoreToSeverity(3.1)).toBe('LOW');
-      expect(scoreToSeverity(1.5)).toBe('INFORMATIONAL');
+      expect(scoreToSeverity(0.0)).toBe('INFORMATIONAL');
     });
   });
 

@@ -98,7 +98,7 @@ export function createResponseRouter(storage?: StorageInterface): Router {
   const transition = (
     path: string,
     allowedFrom: ResponseExecution['status'][],
-    apply: (execution: ResponseExecution) => Partial<ResponseExecution>
+    apply: (execution: ResponseExecution, req: Request) => Partial<ResponseExecution>
   ) =>
     router.post(path, requireRole('SUPER_ADMIN', 'ORG_ADMIN'), async (req: Request, res: Response) => {
       try {
@@ -125,7 +125,7 @@ export function createResponseRouter(storage?: StorageInterface): Router {
           return;
         }
 
-        const updated = await store.updateExecution(orgId, executionId, apply(execution));
+        const updated = await store.updateExecution(orgId, executionId, apply(execution, req));
         const action =
           updated?.status === 'ROLLED_BACK'
             ? 'RESPONSE_ROLLED_BACK'
@@ -158,9 +158,9 @@ export function createResponseRouter(storage?: StorageInterface): Router {
     });
 
   // Approve + execute (simulated) a pending containment action.
-  transition('/:executionId/approve', ['PENDING_APPROVAL', 'APPROVED'], (execution) => ({
+  transition('/:executionId/approve', ['PENDING_APPROVAL', 'APPROVED'], (execution, req) => ({
     status: 'EXECUTED',
-    approvedBy: 'console.approver',
+    approvedBy: req.user?.email || req.user?.username || req.user?.userId || 'unknown',
     executedAt: new Date().toISOString(),
     result: {
       success: true,

@@ -32,9 +32,10 @@ function useChartPalette() {
       const parts = raw.split(/\s+/);
       return parts.length === 3 ? `rgb(${parts.join(', ')})` : raw;
     };
+    const isLight = resolved === 'light';
     return {
-      axis: read('--dp-ink-muted', '#8a8d91'),
-      grid: read('--dp-line', 'rgba(255,255,255,0.08)'),
+      axis: read('--dp-ink-muted', isLight ? '#4b5563' : '#8a8d91'),
+      grid: read('--dp-line', isLight ? 'rgba(0,0,0,0.08)' : 'rgba(255,255,255,0.08)'),
       signal: read('--dp-signal', '#38ff8e'),
       critical: read('--dp-sev-critical', '#ff4d6d'),
       high: read('--dp-sev-high', '#ff8a3d'),

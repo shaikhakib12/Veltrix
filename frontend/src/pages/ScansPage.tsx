@@ -21,9 +21,22 @@ import {
 } from '../components/ui/primitives';
 import type { Tone } from '../lib/format';
 
+const PAGE_SIZE = 50;
+
+const STATUS_TABS = [
+  { key: 'ALL', label: 'All Scans' },
+  { key: 'RUNNING', label: 'Running' },
+  { key: 'COMPLETED', label: 'Completed' },
+  { key: 'FAILED', label: 'Failed' },
+  { key: 'ABORTED', label: 'Aborted' },
+] as const;
+
+type StatusTab = (typeof STATUS_TABS)[number]['key'];
+
 export function ScansPage() {
   const queryClient = useQueryClient();
-  const [activeTab, setActiveTab] = useState<'all' | 'running' | 'completed'>('all');
+  const [activeTab, setActiveTab] = useState<StatusTab>('ALL');
+  const [cursorStack, setCursorStack] = useState<Array<string | undefined>>([undefined]);
   const [showLaunchModal, setShowLaunchModal] = useState(false);
 
   // Form state
@@ -32,10 +45,20 @@ export function ScansPage() {
   const [maxDepth, setMaxDepth] = useState(3);
   const [maxPages, setMaxPages] = useState(250);
   const [formError, setFormError] = useState<string | null>(null);
+  const [abortError, setAbortError] = useState<string | null>(null);
 
-  const { data: scans = [], isLoading: scansLoading, refetch: refetchScans } = useQuery({
-    queryKey: ['scans'],
-    queryFn: () => fetchScans(),
+  const cursor = cursorStack[cursorStack.length - 1];
+  const statusFilter = activeTab === 'ALL' ? undefined : activeTab;
+
+  const {
+    data: scansPage,
+    isLoading: scansLoading,
+    isFetching: scansFetching,
+    error: scansError,
+    refetch: refetchScans,
+  } = useQuery({
+    queryKey: ['scans', { status: statusFilter, cursor, limit: PAGE_SIZE }],
+    queryFn: () => fetchScans({ status: statusFilter, cursor, limit: PAGE_SIZE }),
   });
 
   const { data: websitesRes, isLoading: sitesLoading, refetch: refetchSites } = useQuery({
@@ -47,6 +70,7 @@ export function ScansPage() {
     mutationFn: createScan,
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['scans'] });
+      setCursorStack([undefined]);
       setShowLaunchModal(false);
       setSelectedSiteId('');
       setFormError(null);
@@ -59,25 +83,33 @@ export function ScansPage() {
   const abortMutation = useMutation({
     mutationFn: abortScan,
     onSuccess: () => {
+      setAbortError(null);
       queryClient.invalidateQueries({ queryKey: ['scans'] });
     },
+    onError: (err: Error) => {
+      setAbortError(err.message || 'Failed to abort scan.');
+    },
   });
+
+  const scans = scansPage?.items || [];
+  const nextCursor = scansPage?.nextCursor;
+  const totalShownOrMatched = scansPage?.total ?? scans.length;
 
   const sites = websitesRes?.sites || [];
   const selectedSite = sites.find((s) => s.siteId === selectedSiteId);
   const isSiteVerified = selectedSite ? selectedSite.status === 'VERIFIED' && !selectedSite.scanBlocked : false;
 
-  const filteredScans = scans.filter((scan) => {
-    if (activeTab === 'running') return scan.status === 'RUNNING';
-    if (activeTab === 'completed') return scan.status === 'COMPLETED' || scan.status === 'ABORTED' || scan.status === 'FAILED';
-    return true;
-  });
-
   const runningCount = scans.filter((s) => s.status === 'RUNNING').length;
   const verifiedSitesCount = sites.filter((s) => s.status === 'VERIFIED').length;
   const blockedSitesCount = sites.filter((s) => s.status !== 'VERIFIED' || s.scanBlocked).length;
 
+  const handleTabChange = (tab: StatusTab) => {
+    setActiveTab(tab);
+    setCursorStack([undefined]);
+  };
+
   const handleAbort = (scanId: string) => {
+    setAbortError(null);
     abortMutation.mutate(scanId);
   };
 
@@ -88,8 +120,8 @@ export function ScansPage() {
     createMutation.mutate({
       siteId: selectedSite.siteId,
       profile: selectedProfile,
-      maxDepth,
-      maxPages,
+      maxDepth: Math.min(5, Math.max(1, maxDepth)),
+      maxPages: Math.min(1000, Math.max(1, maxPages)),
     });
   };
 
@@ -117,7 +149,6 @@ export function ScansPage() {
       case 'COMPLETED':
         return 'success';
       case 'ABORTED':
-        return 'critical';
       case 'FAILED':
         return 'critical';
       default:
@@ -144,6 +175,7 @@ export function ScansPage() {
             variant="secondary"
             size="sm"
             icon={RefreshCw}
+            disabled={scansFetching}
             onClick={() => {
               refetchScans();
               refetchSites();
@@ -174,14 +206,14 @@ export function ScansPage() {
             Phase 8 Backend Scan Engine Connected
           </div>
           <div className="text-slate-300">
-            Active probes, SSRF-safe crawlers, and passive vulnerability detectors are wired with strict domain authorization enforcement.
+            Active probes, SSRF-safe crawlers, and passive vulnerability detectors are wired with strict domain authorization enforcement. Active probing runs only for server-approved endpoint prefixes.
           </div>
         </div>
       </div>
 
       {/* Target Asset Scope & Authorization Gate Section */}
       <Card className="p-4 space-y-3">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-2 flex-wrap">
           <h2 className="text-sm font-bold text-white flex items-center gap-2">
             <Globe className="h-4 w-4 text-cyan-400" />
             Target Asset Scope & Authorization Gate
@@ -205,12 +237,12 @@ export function ScansPage() {
               return (
                 <div
                   key={site.siteId}
-                  className="p-3 rounded-lg bg-slate-950 border border-slate-800 flex items-center justify-between"
+                  className="p-3 rounded-lg bg-slate-950 border border-slate-800 flex items-center justify-between gap-2"
                 >
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className="font-semibold text-white text-xs">{site.name}</span>
-                      <span className="font-mono text-[11px] text-cyan-400">{site.primaryDomain}</span>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-semibold text-white text-xs truncate">{site.name}</span>
+                      <span className="font-mono text-[11px] text-cyan-400 truncate">{site.primaryDomain}</span>
                     </div>
                     <div className="flex items-center gap-2 mt-1">
                       <span className="text-[10px] text-slate-500 font-mono">{site.environment}</span>
@@ -220,9 +252,10 @@ export function ScansPage() {
                     </div>
                   </div>
 
-                  <div>
+                  <div className="shrink-0">
                     {eligible ? (
                       <button
+                        type="button"
                         onClick={() => {
                           setSelectedSiteId(site.siteId);
                           setShowLaunchModal(true);
@@ -248,11 +281,13 @@ export function ScansPage() {
       {/* KPI Cards */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
         <Card className="p-3">
-          <div className="text-slate-400 text-xs">Total Scan Audits</div>
-          <div className="text-xl font-bold font-mono text-white mt-0.5">{scans.length}</div>
+          <div className="text-slate-400 text-xs">
+            {activeTab === 'ALL' ? 'Scans (This Page)' : `${activeTab} Scans (Page)`}
+          </div>
+          <div className="text-xl font-bold font-mono text-white mt-0.5">{totalShownOrMatched}</div>
         </Card>
         <Card className="p-3">
-          <div className="text-cyan-400 text-xs">Active / In-Flight</div>
+          <div className="text-cyan-400 text-xs">Active on Page</div>
           <div className="text-xl font-bold font-mono text-cyan-300 mt-0.5">{runningCount}</div>
         </Card>
         <Card className="p-3">
@@ -267,19 +302,22 @@ export function ScansPage() {
 
       {/* Scans Table / List */}
       <div className="space-y-3">
-        <div className="flex items-center justify-between border-b border-slate-800 pb-2">
-          <div className="flex items-center gap-2">
-            {(['all', 'running', 'completed'] as const).map((tab) => (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2">
+          <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="Filter scans by status">
+            {STATUS_TABS.map((tab) => (
               <button
-                key={tab}
-                onClick={() => setActiveTab(tab)}
-                className={`rounded-lg px-3 py-1.5 text-xs font-semibold capitalize transition ${
-                  activeTab === tab
+                key={tab.key}
+                type="button"
+                role="tab"
+                aria-selected={activeTab === tab.key}
+                onClick={() => handleTabChange(tab.key)}
+                className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                  activeTab === tab.key
                     ? 'bg-cyan-500/15 text-cyan-300 border border-cyan-500/40'
                     : 'text-slate-400 hover:text-white'
                 }`}
               >
-                {tab} Scans
+                {tab.label}
               </button>
             ))}
           </div>
@@ -289,16 +327,30 @@ export function ScansPage() {
           </span>
         </div>
 
+        {(scansError || abortError) && (
+          <div className="flex items-center justify-between gap-3 rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-300">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="h-4 w-4 shrink-0 text-rose-400" />
+              <span>
+                {abortError || (scansError instanceof Error ? scansError.message : 'Failed to load scans.')}
+              </span>
+            </div>
+            <Button variant="secondary" size="sm" onClick={() => refetchScans()}>
+              Retry
+            </Button>
+          </div>
+        )}
+
         {scansLoading && <LoadingPanel rows={4} />}
 
-        {!scansLoading && filteredScans.length === 0 && (
+        {!scansLoading && !scansError && scans.length === 0 && (
           <EmptyState
             icon={ScanLine}
             title="No Scans Found"
             description={
-              activeTab === 'all'
+              activeTab === 'ALL'
                 ? 'Launch your first authorized vulnerability scan against a verified website.'
-                : `No ${activeTab} scans in the assessment queue.`
+                : `No ${activeTab.toLowerCase()} scans found in this organization.`
             }
             action={
               <Button variant="primary" size="sm" icon={Play} onClick={() => setShowLaunchModal(true)}>
@@ -309,34 +361,35 @@ export function ScansPage() {
         )}
 
         <div className="space-y-3">
-          {filteredScans.map((scan) => {
+          {scans.map((scan) => {
             const tone = getStageTone(scan.status);
             return (
               <Card key={scan.scanId} className="p-4 space-y-3">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div className="flex items-center gap-3">
-                    <div className="flex flex-col items-center justify-center h-10 w-10 rounded-lg bg-cyan-500/10 border border-cyan-500/20 font-mono font-bold text-cyan-400">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="flex flex-col items-center justify-center h-10 w-10 shrink-0 rounded-lg bg-cyan-500/10 border border-cyan-500/20 font-mono font-bold text-cyan-400">
                       <ScanLine className="h-5 w-5" />
                     </div>
 
-                    <div>
-                      <div className="flex items-center gap-2 font-mono text-xs">
-                        <span className="font-bold text-white">{scan.scanId}</span>
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
+                        <span className="font-bold text-white truncate">{scan.scanId}</span>
                         <Badge tone={tone}>{scan.status}</Badge>
                         <span className="text-slate-400">Profile: {scan.profile}</span>
                       </div>
-                      <div className="text-sm font-semibold text-slate-200 mt-0.5">
+                      <div className="text-sm font-semibold text-slate-200 mt-0.5 truncate">
                         Target: <span className="font-mono text-cyan-300">{scan.targetDomain}</span>
                       </div>
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-3 shrink-0">
                     {scan.status === 'RUNNING' && (
                       <Button
                         variant="danger"
                         size="sm"
                         icon={StopCircle}
+                        disabled={abortMutation.isPending}
                         onClick={() => handleAbort(scan.scanId)}
                       >
                         Abort (500ms SLO)
@@ -347,6 +400,18 @@ export function ScansPage() {
                     </span>
                   </div>
                 </div>
+
+                {scan.error && (
+                  <div className="rounded-lg border border-rose-500/30 bg-rose-950/30 px-3 py-2 text-[11px] font-mono text-rose-300">
+                    Error: {scan.error}
+                  </div>
+                )}
+
+                {scan.metrics?.activeProbingSkipped && (
+                  <div className="rounded-lg border border-amber-500/30 bg-amber-950/20 px-3 py-2 text-[11px] text-amber-200">
+                    Active probing skipped ({scan.metrics.activeProbingSkipped}): configure server-approved endpoint prefixes on this website asset to enable active checks.
+                  </div>
+                )}
 
                 {/* Progress bar */}
                 <div className="space-y-1.5 pt-1 font-mono text-[11px]">
@@ -371,18 +436,52 @@ export function ScansPage() {
             );
           })}
         </div>
+
+        {/* Pagination controls */}
+        {(cursorStack.length > 1 || nextCursor) && (
+          <div className="flex items-center justify-between border-t border-slate-800 pt-3">
+            <span className="text-[11px] font-mono text-slate-500">
+              Page {cursorStack.length} · showing {scans.length} scans
+            </span>
+            <div className="flex items-center gap-2">
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={cursorStack.length === 1 || scansFetching}
+                onClick={() => setCursorStack((stack) => stack.slice(0, -1))}
+              >
+                Previous
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={!nextCursor || scansFetching}
+                onClick={() => nextCursor && setCursorStack((stack) => [...stack, nextCursor])}
+              >
+                Next
+              </Button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Launch Scan Modal */}
       {showLaunchModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="launch-scan-title"
+        >
           <div className="w-full max-w-lg rounded-2xl border border-slate-800 bg-slate-900 shadow-2xl p-6 space-y-4">
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-              <div className="flex items-center gap-2 text-white font-bold text-base">
+              <div id="launch-scan-title" className="flex items-center gap-2 text-white font-bold text-base">
                 <Play className="h-5 w-5 text-cyan-400" />
                 Launch Vulnerability Scan
               </div>
               <button
+                type="button"
+                aria-label="Close launch scan dialog"
                 onClick={() => setShowLaunchModal(false)}
                 className="text-slate-400 hover:text-white"
               >
@@ -392,10 +491,11 @@ export function ScansPage() {
 
             <form onSubmit={handleLaunch} className="space-y-4">
               <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">
+                <label htmlFor="scan-target-site" className="block text-xs font-medium text-slate-300 mb-1">
                   Target Website Asset
                 </label>
                 <select
+                  id="scan-target-site"
                   value={selectedSiteId}
                   onChange={(e) => setSelectedSiteId(e.target.value)}
                   className="w-full rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-xs text-white focus:border-cyan-500 focus:outline-none"
@@ -429,9 +529,9 @@ export function ScansPage() {
               )}
 
               <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">
+                <span className="block text-xs font-medium text-slate-300 mb-1">
                   Scanner Profile
-                </label>
+                </span>
                 <div className="space-y-2">
                   <label className="flex items-start gap-3 rounded-lg border border-slate-800 bg-slate-950/40 p-2.5 text-xs text-slate-300 cursor-pointer hover:border-slate-700">
                     <input
@@ -462,7 +562,7 @@ export function ScansPage() {
                     <div>
                       <div className="font-semibold text-white">Standard Active (Safe)</div>
                       <div className="text-[11px] text-slate-400">
-                        Includes Passive Baseline + Non-destructive Reflected XSS canary tokens and Open Redirect probes.
+                        Includes Passive Baseline + Non-destructive Reflected XSS canary tokens and Open Redirect probes on server-approved prefixes.
                       </div>
                     </div>
                   </label>
@@ -479,31 +579,37 @@ export function ScansPage() {
                     <div>
                       <div className="font-semibold text-white">Full Security Audit</div>
                       <div className="text-[11px] text-slate-400">
-                        Bounded crawler + Passive evaluation + SQL injection anomaly probes + Path traversal & sensitive files checks.
+                        Bounded crawler + Passive evaluation + SQL injection anomaly probes + Path traversal &amp; sensitive files checks (requires Admin).
                       </div>
                     </div>
                   </label>
                 </div>
               </div>
 
-              {/* Crawler Depth & Limits */}
+              {/* Crawler Depth & Limits (matched to backend CreateScanSchema) */}
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-[11px] font-medium text-slate-400 mb-1">Max Crawl Depth</label>
+                  <label htmlFor="scan-max-depth" className="block text-[11px] font-medium text-slate-400 mb-1">
+                    Max Crawl Depth (1–5)
+                  </label>
                   <input
+                    id="scan-max-depth"
                     type="number"
                     min={1}
-                    max={10}
+                    max={5}
                     value={maxDepth}
                     onChange={(e) => setMaxDepth(Number(e.target.value))}
                     className="w-full rounded bg-slate-950 border border-slate-800 px-3 py-1.5 text-white font-mono text-xs focus:outline-none focus:border-cyan-500"
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] font-medium text-slate-400 mb-1">Max Crawl Pages</label>
+                  <label htmlFor="scan-max-pages" className="block text-[11px] font-medium text-slate-400 mb-1">
+                    Max Crawl Pages (1–1000)
+                  </label>
                   <input
+                    id="scan-max-pages"
                     type="number"
-                    min={10}
+                    min={1}
                     max={1000}
                     value={maxPages}
                     onChange={(e) => setMaxPages(Number(e.target.value))}

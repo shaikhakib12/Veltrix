@@ -80,7 +80,7 @@ const tables = [
     ],
     GlobalSecondaryIndexes: [
       {
-        IndexName: 'GSI1-IncidentRiskIndex',
+        IndexName: 'GSI1-StatusRiskIndex',
         KeySchema: [
           { AttributeName: 'GSI1_PK', KeyType: 'HASH' },
           { AttributeName: 'GSI1_SK', KeyType: 'RANGE' },
@@ -88,7 +88,7 @@ const tables = [
         Projection: { ProjectionType: 'ALL' },
       },
       {
-        IndexName: 'GSI2-IncidentStatusIndex',
+        IndexName: 'GSI2-SeverityIndex',
         KeySchema: [
           { AttributeName: 'GSI2_PK', KeyType: 'HASH' },
           { AttributeName: 'GSI2_SK', KeyType: 'RANGE' },
@@ -112,7 +112,7 @@ const tables = [
     ],
     GlobalSecondaryIndexes: [
       {
-        IndexName: 'GSI1-RuleSeverityIndex',
+        IndexName: 'GSI1-CategorySeverityIndex',
         KeySchema: [
           { AttributeName: 'GSI1_PK', KeyType: 'HASH' },
           { AttributeName: 'GSI1_SK', KeyType: 'RANGE' },
@@ -132,11 +132,11 @@ const tables = [
       { AttributeName: 'PK', AttributeType: 'S' },
       { AttributeName: 'SK', AttributeType: 'S' },
       { AttributeName: 'GSI1_PK', AttributeType: 'S' },
-      { AttributeName: 'GSI1_SK', AttributeType: 'N' },
+      { AttributeName: 'GSI1_SK', AttributeType: 'S' },
     ],
     GlobalSecondaryIndexes: [
       {
-        IndexName: 'GSI1-IndicatorConfidenceIndex',
+        IndexName: 'GSI1-SeverityIndex',
         KeySchema: [
           { AttributeName: 'GSI1_PK', KeyType: 'HASH' },
           { AttributeName: 'GSI1_SK', KeyType: 'RANGE' },
@@ -160,7 +160,7 @@ const tables = [
     ],
     GlobalSecondaryIndexes: [
       {
-        IndexName: 'GSI1-ResponseStatusIndex',
+        IndexName: 'GSI1-IncidentResponseIndex',
         KeySchema: [
           { AttributeName: 'GSI1_PK', KeyType: 'HASH' },
           { AttributeName: 'GSI1_SK', KeyType: 'RANGE' },
@@ -184,7 +184,7 @@ const tables = [
     ],
     GlobalSecondaryIndexes: [
       {
-        IndexName: 'GSI1-ActionCategoryIndex',
+        IndexName: 'GSI1-ActorIndex',
         KeySchema: [
           { AttributeName: 'GSI1_PK', KeyType: 'HASH' },
           { AttributeName: 'GSI1_SK', KeyType: 'RANGE' },
@@ -207,40 +207,6 @@ const tables = [
     BillingMode: 'PAY_PER_REQUEST',
   },
   {
-    TableName: `Veltrix-Websites-${env}`,
-    KeySchema: [
-      { AttributeName: 'PK', KeyType: 'HASH' },
-      { AttributeName: 'SK', KeyType: 'RANGE' },
-    ],
-    AttributeDefinitions: [
-      { AttributeName: 'PK', AttributeType: 'S' },
-      { AttributeName: 'SK', AttributeType: 'S' },
-      { AttributeName: 'GSI1_PK', AttributeType: 'S' },
-      { AttributeName: 'GSI1_SK', AttributeType: 'S' },
-      { AttributeName: 'GSI2_PK', AttributeType: 'S' },
-      { AttributeName: 'GSI2_SK', AttributeType: 'S' },
-    ],
-    GlobalSecondaryIndexes: [
-      {
-        IndexName: 'GSI1-DomainIndex',
-        KeySchema: [
-          { AttributeName: 'GSI1_PK', KeyType: 'HASH' },
-          { AttributeName: 'GSI1_SK', KeyType: 'RANGE' },
-        ],
-        Projection: { ProjectionType: 'ALL' },
-      },
-      {
-        IndexName: 'GSI2-StatusIndex',
-        KeySchema: [
-          { AttributeName: 'GSI2_PK', KeyType: 'HASH' },
-          { AttributeName: 'GSI2_SK', KeyType: 'RANGE' },
-        ],
-        Projection: { ProjectionType: 'ALL' },
-      },
-    ],
-    BillingMode: 'PAY_PER_REQUEST',
-  },
-  {
     TableName: `Veltrix-WebsiteAssets-${env}`,
     KeySchema: [
       { AttributeName: 'PK', KeyType: 'HASH' },
@@ -256,7 +222,7 @@ const tables = [
     ],
     GlobalSecondaryIndexes: [
       {
-        IndexName: 'GSI1-DomainIndex',
+        IndexName: 'GSI1-StatusDomain',
         KeySchema: [
           { AttributeName: 'GSI1_PK', KeyType: 'HASH' },
           { AttributeName: 'GSI1_SK', KeyType: 'RANGE' },
@@ -264,7 +230,7 @@ const tables = [
         Projection: { ProjectionType: 'ALL' },
       },
       {
-        IndexName: 'GSI2-StatusIndex',
+        IndexName: 'GSI2-DomainLookup',
         KeySchema: [
           { AttributeName: 'GSI2_PK', KeyType: 'HASH' },
           { AttributeName: 'GSI2_SK', KeyType: 'RANGE' },
@@ -288,7 +254,7 @@ const tables = [
     ],
     GlobalSecondaryIndexes: [
       {
-        IndexName: 'GSI1-SiteIntegrationIndex',
+        IndexName: 'GSI1-ApiKeyLookup',
         KeySchema: [
           { AttributeName: 'GSI1_PK', KeyType: 'HASH' },
           { AttributeName: 'GSI1_SK', KeyType: 'RANGE' },
@@ -307,6 +273,74 @@ const tables = [
     AttributeDefinitions: [
       { AttributeName: 'PK', AttributeType: 'S' },
       { AttributeName: 'SK', AttributeType: 'S' },
+    ],
+    BillingMode: 'PAY_PER_REQUEST',
+  },
+  {
+    TableName: `Veltrix-VulnerabilityScans-${env}`,
+    KeySchema: [
+      { AttributeName: 'PK', KeyType: 'HASH' },
+      { AttributeName: 'SK', KeyType: 'RANGE' },
+    ],
+    AttributeDefinitions: [
+      { AttributeName: 'PK', AttributeType: 'S' },
+      { AttributeName: 'SK', AttributeType: 'S' },
+      { AttributeName: 'GSI1_PK', AttributeType: 'S' },
+      { AttributeName: 'GSI1_SK', AttributeType: 'S' },
+      { AttributeName: 'GSI2_PK', AttributeType: 'S' },
+      { AttributeName: 'GSI2_SK', AttributeType: 'S' },
+    ],
+    GlobalSecondaryIndexes: [
+      {
+        IndexName: 'GSI1-SiteScans',
+        KeySchema: [
+          { AttributeName: 'GSI1_PK', KeyType: 'HASH' },
+          { AttributeName: 'GSI1_SK', KeyType: 'RANGE' },
+        ],
+        Projection: { ProjectionType: 'ALL' },
+      },
+      {
+        IndexName: 'GSI2-OrgScanStatus',
+        KeySchema: [
+          { AttributeName: 'GSI2_PK', KeyType: 'HASH' },
+          { AttributeName: 'GSI2_SK', KeyType: 'RANGE' },
+        ],
+        Projection: { ProjectionType: 'ALL' },
+      },
+    ],
+    BillingMode: 'PAY_PER_REQUEST',
+  },
+  {
+    TableName: `Veltrix-VulnerabilityFindings-${env}`,
+    KeySchema: [
+      { AttributeName: 'PK', KeyType: 'HASH' },
+      { AttributeName: 'SK', KeyType: 'RANGE' },
+    ],
+    AttributeDefinitions: [
+      { AttributeName: 'PK', AttributeType: 'S' },
+      { AttributeName: 'SK', AttributeType: 'S' },
+      { AttributeName: 'GSI1_PK', AttributeType: 'S' },
+      { AttributeName: 'GSI1_SK', AttributeType: 'S' },
+      { AttributeName: 'GSI2_PK', AttributeType: 'S' },
+      { AttributeName: 'GSI2_SK', AttributeType: 'S' },
+    ],
+    GlobalSecondaryIndexes: [
+      {
+        IndexName: 'GSI1-FindingTriage',
+        KeySchema: [
+          { AttributeName: 'GSI1_PK', KeyType: 'HASH' },
+          { AttributeName: 'GSI1_SK', KeyType: 'RANGE' },
+        ],
+        Projection: { ProjectionType: 'ALL' },
+      },
+      {
+        IndexName: 'GSI2-ScanFindings',
+        KeySchema: [
+          { AttributeName: 'GSI2_PK', KeyType: 'HASH' },
+          { AttributeName: 'GSI2_SK', KeyType: 'RANGE' },
+        ],
+        Projection: { ProjectionType: 'ALL' },
+      },
     ],
     BillingMode: 'PAY_PER_REQUEST',
   },

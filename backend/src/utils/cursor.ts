@@ -14,16 +14,20 @@ export interface CursorPayload {
  * Computes a deterministic SHA-256 fingerprint of query filters to bind the cursor
  * strictly to the query context it was issued for, preventing cursor reuse across mismatched queries.
  */
-export function computeFilterHash(options?: EventQueryOptions): string {
+export function computeFilterHash(options?: EventQueryOptions | Record<string, unknown>): string {
   if (!options) return 'all';
   const canonical = [
-    options.eventType || '',
-    options.severity || '',
-    options.sourceIp || '',
-    options.username || '',
-    options.sourceSystem || '',
-    options.startTime || '',
-    options.endTime || '',
+    (options as any).eventType || '',
+    (options as any).severity || '',
+    (options as any).sourceIp || '',
+    (options as any).username || '',
+    (options as any).sourceSystem || '',
+    (options as any).startTime || '',
+    (options as any).endTime || '',
+    (options as any).siteId || '',
+    (options as any).scanId || '',
+    (options as any).status || '',
+    (options as any).confidence || '',
   ].join('|');
   return createHash('sha256').update(canonical, 'utf8').digest('hex').slice(0, 16);
 }

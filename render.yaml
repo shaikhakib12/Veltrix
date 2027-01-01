@@ -1,0 +1,51 @@
+# VELTRIX — Render Blueprint for Node.js 22 Backend API & Authorized Scanner
+# Deploy manually via Render Dashboard -> Blueprints (do NOT commit real secrets).
+# All sensitive values use `sync: false` so Render prompts for them securely.
+
+services:
+  - type: web
+    name: veltrix-backend
+    runtime: node
+    plan: starter
+    region: frankfurt # Closest Render region to Supabase eu-west-1
+    branch: main
+    healthCheckPath: /ready
+    buildCommand: npm ci && npm run build --workspace=@veltrix/shared && npm run build --workspace=@veltrix/backend
+    startCommand: npm run start --workspace=@veltrix/backend
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: NODE_ENV
+        value: production
+      - key: STORAGE_MODE
+        value: supabase
+      - key: AUTH_MODE
+        value: supabase
+      - key: TRUST_PROXY
+        value: "true"
+      - key: SUPABASE_EVIDENCE_BUCKET
+        value: veltrix-evidence
+      - key: ENABLE_DEMO_LOGIN
+        value: "false"
+      - key: ENABLE_DEMO_SEED
+        value: "false"
+      - key: ENABLE_DEMO_FINDINGS
+        value: "false"
+      - key: AUTO_SEED_DEMO
+        value: "false"
+      - key: CORS_ALLOW_VERCEL_PREVIEWS
+        value: "false"
+      - key: FRONTEND_URL
+        sync: false # Set to exact Cloudflare frontend origin, e.g. https://app.<your-domain>
+      - key: CORS_ALLOWED_ORIGINS
+        sync: false # Optional comma-separated extra exact origins
+      - key: SUPABASE_URL
+        sync: false # Base URL only: https://pivgvsncndwehwuxxzws.supabase.co (no /rest/v1/)
+      - key: SUPABASE_PUBLISHABLE_KEY
+        sync: false # Rotate key before setting in production
+      - key: SUPABASE_SECRET_KEY
+        sync: false # Server-only; rotate key before setting in production
+      - key: SUPABASE_JWT_SECRET
+        sync: false # Optional: only if legacy HS256 JWT signing is active
+      - key: CURSOR_SIGNING_SECRET
+        sync: false # Generate fresh random >=32-char secret (distinct from JWT secret)

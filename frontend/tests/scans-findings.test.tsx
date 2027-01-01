@@ -63,8 +63,12 @@ describe('ScansPage Component', () => {
 });
 
 describe('FindingsPage Component', () => {
-  it('renders vulnerability findings evidence catalog with severity filters, findings list and cwe ratings', () => {
+  it('renders an honest empty state when no findings exist (no hardcoded demo fallback)', () => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    qc.setQueryData(
+      ['findings', { severity: undefined, status: undefined, cursor: undefined, limit: 50 }],
+      { items: [], total: 0 }
+    );
 
     const html = renderToStaticMarkup(
       <QueryClientProvider client={qc}>
@@ -78,12 +82,59 @@ describe('FindingsPage Component', () => {
 
     expect(html).toContain('Vulnerability Findings');
     expect(html).toContain('Evidence Ledger');
+    expect(html).toContain('No Security Findings Recorded');
+    expect(html).not.toContain('/api/v1/auth/login');
+  });
+
+  it('renders vulnerability findings with severity filters, pagination controls, and SIMULATED DEMO tag when flagged', () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    qc.setQueryData(
+      ['findings', { severity: undefined, status: undefined, cursor: undefined, limit: 50 }],
+      {
+        items: [
+          {
+            findingId: 'fnd-real-01',
+            siteId: 'site-shop-01',
+            ruleId: 'RULE_ACTIVE_SQLI_ANOMALY',
+            title: 'Unauthenticated SQL Injection in Authentication Endpoint',
+            vulnType: 'SQL_INJECTION',
+            cwe: 'CWE-89: SQL Injection',
+            owasp: 'A03:2021-Injection',
+            severity: 'CRITICAL',
+            confidence: 'CONFIRMED',
+            status: 'OPEN',
+            targetUri: '/api/v1/auth/login',
+            targetParameter: 'username',
+            cvssScore: 9.8,
+            evidenceRequest: 'POST /api/v1/auth/login',
+            evidenceResponse: 'HTTP/1.1 200 OK',
+            curlReproduction: 'curl -s https://shop.veltrix.io/api/v1/auth/login',
+            remediation: 'Use parameterized queries.',
+            discoveredAt: '2026-11-06T00:00:00.000Z',
+            isSimulated: true,
+            dataSource: 'DEMO_FIXTURE',
+          },
+        ],
+        total: 1,
+        nextCursor: 'cursor-page-2',
+      }
+    );
+
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={qc}>
+        <AuthProvider>
+          <MemoryRouter>
+            <FindingsPage />
+          </MemoryRouter>
+        </AuthProvider>
+      </QueryClientProvider>
+    );
+
     expect(html).toContain('CRITICAL');
-    expect(html).toContain('HIGH');
-    expect(html).toContain('MEDIUM');
-    expect(html).toContain('Phase 8 Vulnerability Catalog Ready');
     expect(html).toContain('SQL_INJECTION');
     expect(html).toContain('9.8');
     expect(html).toContain('/api/v1/auth/login');
+    expect(html).toContain('SIMULATED DEMO');
+    expect(html).toContain('Next');
   });
 });
