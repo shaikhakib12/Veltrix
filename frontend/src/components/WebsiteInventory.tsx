@@ -9,6 +9,7 @@ import {
   ShieldX,
   Trash2,
   Copy,
+  Check,
   ExternalLink,
   RefreshCw,
   X,
@@ -20,6 +21,7 @@ import {
   fetchWebsites,
   createWebsite,
   verifyDomainOwnership,
+  createGithubVerificationPr,
   revokeDomainVerification,
   deleteWebsite,
 } from '../api';
@@ -34,6 +36,16 @@ export function WebsiteInventory() {
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [selectedSiteForVerify, setSelectedSiteForVerify] = useState<WebsiteAsset | null>(null);
   const [isVerifying, setIsVerifying] = useState(false);
+  const [verifyMethod, setVerifyMethod] = useState<'DNS_TXT' | 'HTTP_CHALLENGE' | 'META_TAG' | 'GITHUB_PR'>('META_TAG');
+  const [verifyError, setVerifyError] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [ghForm, setGhForm] = useState({
+    repository: '',
+    baseBranch: 'main',
+    filePath: 'index.html',
+    githubToken: '',
+  });
+  const [ghPrResult, setGhPrResult] = useState<{ prUrl?: string; message: string } | null>(null);
 
   // Form state
   const [formData, setFormData] = useState({
@@ -106,9 +118,32 @@ export function WebsiteInventory() {
     }
   };
 
+  const handleCreateGithubPr = async () => {
+    if (!selectedSiteForVerify) return;
+    setIsVerifying(true);
+    setVerifyError(null);
+    setGhPrResult(null);
+    try {
+      const result = await createGithubVerificationPr(selectedSiteForVerify.siteId, {
+        repository: ghForm.repository.trim(),
+        baseBranch: ghForm.baseBranch.trim() || 'main',
+        filePath: ghForm.filePath.trim() || 'index.html',
+        githubToken: ghForm.githubToken.trim(),
+      });
+      setGhPrResult({ prUrl: result.prUrl, message: result.message });
+      // Clear token from React state immediately after request completes
+      setGhForm((prev) => ({ ...prev, githubToken: '' }));
+    } catch (err: unknown) {
+      setVerifyError((err as Error).message || 'Failed to open GitHub pull request.');
+    } finally {
+      setIsVerifying(false);
+    }
+  };
+
   const handleVerify = async (method: 'DNS_TXT' | 'HTTP_CHALLENGE' | 'META_TAG') => {
     if (!selectedSiteForVerify) return;
     setIsVerifying(true);
+    setVerifyError(null);
     setActionMessage(null);
     try {
       const res = await verifyDomainOwnership(selectedSiteForVerify.siteId, method);
@@ -117,12 +152,11 @@ export function WebsiteInventory() {
         text: res.message || `Domain '${selectedSiteForVerify.primaryDomain}' successfully verified!`,
       });
       setSelectedSiteForVerify(null);
+      setVerifyError(null);
       await loadSites();
     } catch (err: unknown) {
-      setActionMessage({
-        type: 'error',
-        text: (err as Error).message || 'Verification attempt failed.',
-      });
+      const msg = (err as Error).message || 'Verification attempt failed.';
+      setVerifyError(msg);
     } finally {
       setIsVerifying(false);
     }
@@ -168,9 +202,21 @@ export function WebsiteInventory() {
     }
   };
 
-  const copyToClipboard = (text: string) => {
-    navigator.clipboard.writeText(text);
-    alert('Copied to clipboard!');
+  const copyToClipboard = async (text: string, key = 'default') => {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const el = document.createElement('textarea');
+      el.value = text;
+      document.body.appendChild(el);
+      el.select();
+      document.execCommand('copy');
+      document.body.removeChild(el);
+    }
+    setCopiedKey(key);
+    window.setTimeout(() => {
+      setCopiedKey((prev) => (prev === key ? null : prev));
+    }, 2000);
   };
 
   return (
@@ -560,164 +606,295 @@ export function WebsiteInventory() {
       )}
 
       {/* Modal: Domain Ownership Verification Details & Trigger */}
-      {selectedSiteForVerify && (
-        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-veltrix-card border border-slate-800 rounded-xl max-w-xl w-full p-6 space-y-5 shadow-2xl relative">
-            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-              <div>
-                <h3 className="text-lg font-bold text-white flex items-center space-x-2">
-                  <ShieldCheck className="w-5 h-5 text-cyan-400" />
-                  <span>Verify Domain Ownership</span>
-                </h3>
-                <p className="text-xs text-slate-400 font-mono mt-0.5">
-                  {selectedSiteForVerify.primaryDomain}
-                </p>
-              </div>
+      {selectedSiteForVerify && (() => {
+        const site = selectedSiteForVerify;
+        const bareToken =
+          site.verificationToken ||
+          site.httpChallenge?.expectedBody?.veltrixChallengeToken ||
+          '';
+        const expectedMetaTag =
+          site.metaTag?.tag ||
+          `<meta name="veltrix-site-verification" content="${bareToken}" />`;
+        const dnsHost = site.dnsTxtRecord?.host || `_veltrix-challenge.${site.primaryDomain}`;
+        const dnsValue = site.dnsTxtRecord?.value || '';
+        const httpUrl =
+          site.httpChallenge?.url ||
+          `https://${site.primaryDomain}/.well-known/veltrix-challenge/${bareToken}`;
+        const httpBody = JSON.stringify(site.httpChallenge?.expectedBody || {}, null, 2);
+        const closeModal = () => {
+          setSelectedSiteForVerify(null);
+          setVerifyError(null);
+          setGhPrResult(null);
+          setGhForm((prev) => ({ ...prev, githubToken: '' }));
+        };
+
+        const copyField = (label: string, value: string, key: string, multiline = false) => (
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-medium uppercase tracking-wider text-zinc-400">
+                {label}
+              </span>
               <button
-                onClick={() => setSelectedSiteForVerify(null)}
-                className="text-slate-400 hover:text-white"
+                type="button"
+                onClick={() => copyToClipboard(value, key)}
+                className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium text-zinc-300 hover:bg-white/10 hover:text-white transition-colors"
               >
-                <X className="w-5 h-5" />
+                {copiedKey === key ? (
+                  <>
+                    <Check className="h-3 w-3 text-emerald-400" />
+                    <span className="text-emerald-400">Copied</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3 w-3" />
+                    <span>Copy</span>
+                  </>
+                )}
               </button>
             </div>
-
-            <p className="text-xs text-slate-300">
-              To guarantee zero-bypass authorization and protect third-party websites, you must prove control of this domain using one of the two challenge methods below:
-            </p>
-
-            {/* Method A: DNS TXT */}
-            <div className="p-4 bg-slate-900/80 border border-slate-800 rounded-lg space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-cyan-400 uppercase tracking-wider">
-                  Option 1: DNS TXT Record (Recommended)
-                </span>
-                <span className="text-[10px] bg-cyan-950 text-cyan-300 border border-cyan-800/60 px-2 py-0.5 rounded">
-                  90-Day Validity
-                </span>
-              </div>
-              <div className="space-y-2 text-xs">
-                <div>
-                  <span className="text-slate-400 block text-[10px] uppercase font-semibold">Host / Name</span>
-                  <div className="flex items-center justify-between bg-slate-950 px-3 py-1.5 rounded font-mono text-slate-200 border border-slate-800">
-                    <span className="truncate">{selectedSiteForVerify.dnsTxtRecord?.host}</span>
-                    <button
-                      onClick={() => copyToClipboard(selectedSiteForVerify.dnsTxtRecord?.host || '')}
-                      className="text-slate-400 hover:text-cyan-400 ml-2"
-                    >
-                      <Copy className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </div>
-                <div>
-                  <span className="text-slate-400 block text-[10px] uppercase font-semibold">Value / Target</span>
-                  <div className="flex items-center justify-between bg-slate-950 px-3 py-1.5 rounded font-mono text-slate-200 border border-slate-800">
-                    <span className="truncate">{selectedSiteForVerify.dnsTxtRecord?.value}</span>
-                    <button
-                      onClick={() => copyToClipboard(selectedSiteForVerify.dnsTxtRecord?.value || '')}
-                      className="text-slate-400 hover:text-cyan-400 ml-2"
-                    >
-                      <Copy className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </div>
-              </div>
-              <button
-                disabled={isVerifying}
-                onClick={() => handleVerify('DNS_TXT')}
-                className="w-full mt-2 py-2 text-xs font-semibold rounded bg-cyan-500 hover:bg-cyan-400 text-slate-950 transition-colors flex items-center justify-center space-x-1.5"
-              >
-                {isVerifying && <RefreshCw className="w-3.5 h-3.5 animate-spin" />}
-                <span>Check & Verify DNS TXT Record</span>
-              </button>
-            </div>
-
-            {/* Method B: HTTP Challenge */}
-            <div className="p-4 bg-slate-900/80 border border-slate-800 rounded-lg space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-blue-400 uppercase tracking-wider">
-                  Option 2: Well-Known HTTP Challenge
-                </span>
-              </div>
-              <div className="space-y-2 text-xs">
-                <div>
-                  <span className="text-slate-400 block text-[10px] uppercase font-semibold">Endpoint URL</span>
-                  <div className="flex items-center justify-between bg-slate-950 px-3 py-1.5 rounded font-mono text-slate-200 border border-slate-800">
-                    <span className="truncate">{selectedSiteForVerify.httpChallenge?.url}</span>
-                    <button
-                      onClick={() => copyToClipboard(selectedSiteForVerify.httpChallenge?.url || '')}
-                      className="text-slate-400 hover:text-blue-400 ml-2"
-                    >
-                      <Copy className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </div>
-                <div>
-                  <span className="text-slate-400 block text-[10px] uppercase font-semibold">Expected JSON Body</span>
-                  <div className="flex items-center justify-between bg-slate-950 px-3 py-1.5 rounded font-mono text-slate-200 border border-slate-800">
-                    <span className="truncate">{JSON.stringify(selectedSiteForVerify.httpChallenge?.expectedBody)}</span>
-                    <button
-                      onClick={() =>
-                        copyToClipboard(JSON.stringify(selectedSiteForVerify.httpChallenge?.expectedBody, null, 2))
-                      }
-                      className="text-slate-400 hover:text-blue-400 ml-2"
-                    >
-                      <Copy className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </div>
-              </div>
-              <button
-                disabled={isVerifying}
-                onClick={() => handleVerify('HTTP_CHALLENGE')}
-                className="w-full mt-2 py-2 text-xs font-semibold rounded bg-blue-600 hover:bg-blue-500 text-white transition-colors flex items-center justify-center space-x-1.5"
-              >
-                {isVerifying && <RefreshCw className="w-3.5 h-3.5 animate-spin" />}
-                <span>Check & Verify HTTP Endpoint</span>
-              </button>
-            </div>
-
-            {/* Method C: HTML Meta Tag */}
-            <div className="p-4 bg-slate-900/80 border border-slate-800 rounded-lg space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-emerald-400 uppercase tracking-wider">
-                  Option 3: HTML Meta-Tag Challenge
-                </span>
-                <span className="text-[10px] bg-emerald-950 text-emerald-300 border border-emerald-800/60 px-2 py-0.5 rounded">
-                  Fast Verification
-                </span>
-              </div>
-              <div className="space-y-2 text-xs">
-                <div>
-                  <span className="text-slate-400 block text-[10px] uppercase font-semibold">HTML Header Tag</span>
-                  <div className="flex items-center justify-between bg-slate-950 px-3 py-1.5 rounded font-mono text-slate-200 border border-slate-800">
-                    <span className="truncate">
-                      {`<meta name="veltrix-verification" content="${selectedSiteForVerify.dnsTxtRecord?.value || selectedSiteForVerify.siteId}" />`}
-                    </span>
-                    <button
-                      onClick={() =>
-                        copyToClipboard(
-                          `<meta name="veltrix-verification" content="${selectedSiteForVerify.dnsTxtRecord?.value || selectedSiteForVerify.siteId}" />`
-                        )
-                      }
-                      className="text-slate-400 hover:text-emerald-400 ml-2"
-                    >
-                      <Copy className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </div>
-              </div>
-              <button
-                disabled={isVerifying}
-                onClick={() => handleVerify('META_TAG')}
-                className="w-full mt-2 py-2 text-xs font-semibold rounded bg-emerald-600 hover:bg-emerald-500 text-white transition-colors flex items-center justify-center space-x-1.5"
-              >
-                {isVerifying && <RefreshCw className="w-3.5 h-3.5 animate-spin" />}
-                <span>Check & Verify HTML Meta Tag</span>
-              </button>
+            <div className="rounded-lg border border-white/10 bg-zinc-950 px-3 py-2 font-mono text-xs text-zinc-100 select-all">
+              {multiline ? (
+                <pre className="whitespace-pre-wrap break-all leading-relaxed">{value}</pre>
+              ) : (
+                <div className="break-all leading-relaxed">{value}</div>
+              )}
             </div>
           </div>
-        </div>
-      )}
+        );
+
+        const tabs: Array<{
+          id: 'META_TAG' | 'HTTP_CHALLENGE' | 'DNS_TXT' | 'GITHUB_PR';
+          label: string;
+          hint: string;
+        }> = [
+          { id: 'META_TAG', label: 'Meta Tag', hint: 'Vercel / SPA' },
+          { id: 'GITHUB_PR', label: 'GitHub PR', hint: 'Auto 1-line PR' },
+          { id: 'HTTP_CHALLENGE', label: 'HTTP File', hint: 'Well-known' },
+          { id: 'DNS_TXT', label: 'DNS TXT', hint: 'Custom domain' },
+        ];
+
+        return (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="verify-domain-title"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) closeModal();
+            }}
+          >
+            <div className="flex w-full max-w-xl max-h-[88vh] flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#0d1117] shadow-2xl">
+              {/* Sticky Header */}
+              <div className="flex shrink-0 items-start justify-between border-b border-white/10 px-6 py-4">
+                <div className="min-w-0 pr-4">
+                  <h3 id="verify-domain-title" className="flex items-center gap-2 text-base font-semibold text-white">
+                    <ShieldCheck className="h-4.5 w-4.5 shrink-0 text-emerald-400" />
+                    <span>Verify domain ownership</span>
+                  </h3>
+                  <p className="mt-0.5 truncate font-mono text-xs text-zinc-400">
+                    {site.primaryDomain}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={closeModal}
+                  aria-label="Close verification modal"
+                  className="rounded-lg p-1.5 text-zinc-400 hover:bg-white/10 hover:text-white transition-colors"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              {/* Scrollable Body */}
+              <div className="flex-1 overflow-y-auto px-6 py-5 space-y-4">
+                <p className="text-xs leading-relaxed text-zinc-400">
+                  Prove you control this domain using one of the three challenge methods below before running authorized security scans.
+                </p>
+
+                {/* Method Tabs */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 rounded-xl border border-white/10 bg-black/40 p-1">
+                  {tabs.map((tab) => {
+                    const active = verifyMethod === tab.id;
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => {
+                          setVerifyMethod(tab.id);
+                          setVerifyError(null);
+                        }}
+                        className={`rounded-lg px-2.5 py-2 text-left transition-colors ${
+                          active
+                            ? 'bg-zinc-800 text-white shadow-sm ring-1 ring-white/10'
+                            : 'text-zinc-400 hover:bg-white/5 hover:text-zinc-200'
+                        }`}
+                      >
+                        <div className="text-xs font-medium">{tab.label}</div>
+                        <div className="text-[10px] text-zinc-500">{tab.hint}</div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Inline Error Feedback (inside modal!) */}
+                {verifyError && (
+                  <div
+                    role="alert"
+                    className="flex items-start gap-2.5 rounded-lg border border-red-500/30 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-200"
+                  >
+                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-400" />
+                    <span className="break-words leading-relaxed">{verifyError}</span>
+                  </div>
+                )}
+
+                {/* Active Method Content */}
+                {verifyMethod === 'META_TAG' && (
+                  <div className="space-y-3 rounded-xl border border-white/10 bg-zinc-900/50 p-4">
+                    <p className="text-xs text-zinc-300 leading-relaxed">
+                      Add this exact tag inside <code className="rounded bg-white/10 px-1 py-0.5 font-mono text-[11px] text-zinc-100">&lt;head&gt;</code> on your homepage, redeploy, then click Verify.
+                    </p>
+                    {copyField('HTML Meta Tag', expectedMetaTag, 'meta-tag')}
+                  </div>
+                )}
+
+                {verifyMethod === 'GITHUB_PR' && (
+                  <div className="space-y-3 rounded-xl border border-white/10 bg-zinc-900/50 p-4">
+                    <p className="text-xs text-zinc-300 leading-relaxed">
+                      Authorize VELTRIX to open a 1-line pull request adding the verification meta tag to your repository. Your token is used once in memory and <strong className="text-white">never stored</strong>.
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <label className="space-y-1">
+                        <span className="text-[11px] font-medium uppercase tracking-wider text-zinc-400">
+                          Repository (owner/repo)
+                        </span>
+                        <input
+                          type="text"
+                          placeholder="username/my-site"
+                          value={ghForm.repository}
+                          onChange={(e) => setGhForm({ ...ghForm, repository: e.target.value })}
+                          className="w-full rounded-lg border border-white/10 bg-zinc-950 px-3 py-2 font-mono text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-400 focus:outline-none"
+                        />
+                      </label>
+                      <label className="space-y-1">
+                        <span className="text-[11px] font-medium uppercase tracking-wider text-zinc-400">
+                          Base Branch
+                        </span>
+                        <input
+                          type="text"
+                          placeholder="main"
+                          value={ghForm.baseBranch}
+                          onChange={(e) => setGhForm({ ...ghForm, baseBranch: e.target.value })}
+                          className="w-full rounded-lg border border-white/10 bg-zinc-950 px-3 py-2 font-mono text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-400 focus:outline-none"
+                        />
+                      </label>
+                    </div>
+                    <label className="block space-y-1">
+                      <span className="text-[11px] font-medium uppercase tracking-wider text-zinc-400">
+                        HTML File Path
+                      </span>
+                      <input
+                        type="text"
+                        placeholder="index.html"
+                        value={ghForm.filePath}
+                        onChange={(e) => setGhForm({ ...ghForm, filePath: e.target.value })}
+                        className="w-full rounded-lg border border-white/10 bg-zinc-950 px-3 py-2 font-mono text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-400 focus:outline-none"
+                      />
+                    </label>
+                    <label className="block space-y-1">
+                      <span className="text-[11px] font-medium uppercase tracking-wider text-zinc-400">
+                        GitHub Fine-Grained Token (Contents &amp; Pull Requests R/W)
+                      </span>
+                      <input
+                        type="password"
+                        autoComplete="off"
+                        placeholder="github_pat_..."
+                        value={ghForm.githubToken}
+                        onChange={(e) => setGhForm({ ...ghForm, githubToken: e.target.value })}
+                        className="w-full rounded-lg border border-white/10 bg-zinc-950 px-3 py-2 font-mono text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-400 focus:outline-none"
+                      />
+                    </label>
+                    {ghPrResult && (
+                      <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2.5 text-xs text-emerald-100 space-y-1.5">
+                        <p>{ghPrResult.message}</p>
+                        {ghPrResult.prUrl && (
+                          <a
+                            href={ghPrResult.prUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 font-semibold text-emerald-300 underline hover:text-emerald-200"
+                          >
+                            <span>Open pull request on GitHub</span>
+                            <ExternalLink className="h-3 w-3" />
+                          </a>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {verifyMethod === 'HTTP_CHALLENGE' && (
+                  <div className="space-y-3 rounded-xl border border-white/10 bg-zinc-900/50 p-4">
+                    <p className="text-xs text-zinc-300 leading-relaxed">
+                      Serve the exact JSON body below at the endpoint URL with HTTP <code className="rounded bg-white/10 px-1 py-0.5 font-mono text-[11px] text-zinc-100">200</code>.
+                    </p>
+                    {copyField('Endpoint URL', httpUrl, 'http-url')}
+                    {copyField('Expected JSON Body', httpBody, 'http-body', true)}
+                  </div>
+                )}
+
+                {verifyMethod === 'DNS_TXT' && (
+                  <div className="space-y-3 rounded-xl border border-white/10 bg-zinc-900/50 p-4">
+                    <p className="text-xs text-zinc-300 leading-relaxed">
+                      Add a TXT record in your DNS provider (custom domains only — not available on shared <code className="rounded bg-white/10 px-1 py-0.5 font-mono text-[11px] text-zinc-100">*.vercel.app</code> subdomains).
+                    </p>
+                    {copyField('Host / Name', dnsHost, 'dns-host')}
+                    {copyField('Value / Target', dnsValue, 'dns-val')}
+                  </div>
+                )}
+              </div>
+
+              {/* Sticky Footer */}
+              <div className="flex shrink-0 items-center justify-end gap-2.5 border-t border-white/10 bg-black/30 px-6 py-3.5">
+                <button
+                  type="button"
+                  onClick={closeModal}
+                  className="rounded-lg border border-white/10 px-4 py-2 text-xs font-medium text-zinc-300 hover:bg-white/5 hover:text-white transition-colors"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={
+                    isVerifying ||
+                    (verifyMethod === 'GITHUB_PR' && (!ghForm.repository.trim() || !ghForm.githubToken.trim()))
+                  }
+                  onClick={() =>
+                    verifyMethod === 'GITHUB_PR'
+                      ? handleCreateGithubPr()
+                      : handleVerify(verifyMethod)
+                  }
+                  className="inline-flex items-center justify-center gap-2 rounded-lg bg-emerald-400 px-4 py-2 text-xs font-semibold text-zinc-950 hover:bg-emerald-300 disabled:opacity-60 transition-colors"
+                >
+                  {isVerifying && <RefreshCw className="h-3.5 w-3.5 animate-spin" />}
+                  <span>
+                    {isVerifying
+                      ? verifyMethod === 'GITHUB_PR'
+                        ? 'Opening PR…'
+                        : 'Checking…'
+                      : verifyMethod === 'GITHUB_PR'
+                      ? 'Open Verification PR'
+                      : verifyMethod === 'META_TAG'
+                      ? 'Check & Verify Meta Tag'
+                      : verifyMethod === 'HTTP_CHALLENGE'
+                      ? 'Check & Verify HTTP File'
+                      : 'Check & Verify DNS TXT'}
+                  </span>
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

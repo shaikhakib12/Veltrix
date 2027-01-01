@@ -64,7 +64,7 @@ export function DomainVerificationModal({
     ? site.metaTag.tag
     : typeof (site.metaTag as any) === 'string'
     ? (site.metaTag as any)
-    : `<meta name="veltrix-domain-verification" content="${site.verificationToken || 'token'}">`;
+    : `<meta name="veltrix-site-verification" content="${site.verificationToken || 'token'}" />`;
 
   const handleVerify = async () => {
     try {

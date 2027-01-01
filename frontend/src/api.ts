@@ -19,6 +19,7 @@ import {
   rotateIntegrationKey as rotateIntegrationKeyRequest,
   updateIncident as updateIncidentRequest,
   verifyDomainOwnership as verifyDomainOwnershipRequest,
+  createGithubVerificationPr as createGithubVerificationPrRequest,
 } from './lib/api/endpoints';
 import type { RiskSummary, SiteTimeline } from './lib/api/types';
 
@@ -43,6 +44,19 @@ export async function verifyDomainOwnership(
   method: 'DNS_TXT' | 'HTTP_CHALLENGE' | 'META_TAG'
 ): Promise<{ verified: boolean; message: string; expiresAt?: string }> {
   return verifyDomainOwnershipRequest(siteId, method);
+}
+
+export async function createGithubVerificationPr(
+  siteId: string,
+  payload: {
+    repository: string;
+    baseBranch: string;
+    filePath: string;
+    githubToken: string;
+  }
+) {
+  const response = await createGithubVerificationPrRequest(siteId, payload);
+  return response.data;
 }
 
 export async function revokeDomainVerification(
